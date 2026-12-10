@@ -8,6 +8,6 @@
   },
   "daemon": {
     "command": "./bin/cald-supervisor",
-    "restart": "on-failure"
+    "restart": "always"
   }
 }
