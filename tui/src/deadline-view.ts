@@ -1,14 +1,14 @@
 import { revealDeadline, type DeadlineListEntry } from "./deadline-scroll";
 import { dateFromKey, daysBetween, deadlineIsOverdue, eventIsCompleted, formatMonthYear, todayKey } from "@whale-cal/shared/dates";
-import { deadlineKey, deadlineOccurrences } from "./deadline-list";
-import { deadlinesInView, visibleEvents, type AppState } from "./state";
+import { deadlineKey } from "./deadline-list";
+import { deadlinesInView, visibleDeadlines, type AppState } from "./state";
 import { eventColor, theme } from "./theme";
 import { pad, truncate, width, wrapText } from "./text";
 
 const shortDate = (date: string) => dateFromKey(date).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 
 export function renderDeadlines(state: AppState, columns: number, height: number): string[] {
-  const today = todayKey(), all = deadlineOccurrences(visibleEvents(state));
+  const today = todayKey(), all = visibleDeadlines(state);
   const items = deadlinesInView(state, all), selected = items[state.deadlineIndex];
   const completed = all.filter(item => eventIsCompleted(item.event, item.startDate)).length;
   // Don't stretch a short title across two thirds of an ultrawide terminal.
@@ -93,7 +93,8 @@ export function renderDeadlines(state: AppState, columns: number, height: number
     field("Status", done ? "Completed" : overdue ? "Overdue" : "Pending", done ? theme.muted : overdue ? theme.warning : theme.text);
     field("Calendar", truncate(calendar?.name ?? "Calendar", Math.max(1, room - 10)));
     if (!event.startTime) details.push(`${theme.muted}No time specified`);
-    if (event.recurrence) details.push("", `${theme.muted}Repeating deadline`, ...wrapText("Completion applies to this occurrence; edits affect the series.", room).map(line => theme.muted + line));
+    if (event.recurrence) details.push("", `${theme.muted}Repeating deadline`);
+    if (selected.occurrenceDate) field("Original", selected.occurrenceDate);
     if (event.location) details.push("", `${theme.muted}LOCATION`, ...wrapText(event.location, room).map(line => theme.text + line));
     if (event.notes) details.push("", `${theme.muted}NOTES`, "", ...wrapText(event.notes, room).map(line => theme.text + line));
   }

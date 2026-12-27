@@ -13,6 +13,7 @@ export type CommandAction =
   | { type: "new"; kind?: CalendarItemKind; draft?: EventDraft }
   | { type: "edit" }
   | { type: "delete" }
+  | { type: "undo" }
   | { type: "complete"; completed: boolean }
   | { type: "ssh_status" }
   | { type: "ssh_connect"; alias: string }
@@ -33,6 +34,7 @@ export const COMMANDS = [
   ["/view", "month, week, agenda, or deadlines"], ["/new", "quick-create an event"], ["/edit", "edit selected event"],
   ["/delete", "delete selected event"], ["/search", "find an event"], ["/calendar", "new/toggle calendars"],
   ["/done", "mark selected event done"], ["/undone", "mark selected event unfinished"],
+  ["/undo", "undo last single-date change"],
   ["/group", "organize calendars into groups"],
   ["/ssh", "route through a remote cald"], ["/reload", "reload canonical state"], ["/quit", "leave the TUI"],
 ] as const;
@@ -64,6 +66,7 @@ export function runCommand(text: string, state: AppState): CommandAction {
     }
     case "/edit": return { type: "edit" };
     case "/delete": return { type: "delete" };
+    case "/undo": return { type: "undo" };
     case "/done": return { type: "complete", completed: true };
     case "/undone": return { type: "complete", completed: false };
     case "/reload": return { type: "reload" };

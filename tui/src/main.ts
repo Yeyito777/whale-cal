@@ -4,11 +4,12 @@ import { runtimeDir } from "@whale-cal/shared/paths";
 import { handleDeadlineScroll } from "./deadline-scroll";
 import { handleViewNavigation } from "./view-navigation";
 import { deadlineKey, type DeadlineFilter } from "./deadline-list";
-import { addDays, addMonths, eventIsCompleted, occurrencesForRange, todayKey } from "@whale-cal/shared/dates";
-import type { CalendarEvent, CalendarItemKind, CalendarView, EventDraft } from "@whale-cal/shared/types";
+import { addDays, addMonths, eventIsCompleted, todayKey } from "@whale-cal/shared/dates";
+import type { CalendarItemKind, CalendarView, EventDraft } from "@whale-cal/shared/types";
 import { DaemonClient, type ClientEvent } from "./client";
 import { takeEarlySshProcess } from "./early-ssh";
 import { runCommand, type CommandAction } from "./commands";
+import { beginChange, chooseScope, handleScopeKey, nowRepeats } from "./occurrence-scope";
 import { PromptController } from "./prompt";
 import { daySchedule } from "./day-schedule";
 import { moveTimelineSelection } from "./day-timeline";
@@ -24,7 +25,7 @@ import { render } from "./render";
 import { reusingSshConnector } from "./ssh-mux";
 import {
   deadlineCompletionTargets, deadlinesInView, markDeadline, moveDeadlineSelection, setDeadlineFilter, createEditor, createState, editorDraft, editorPatch, editorItemKind, setEditorItemKind, eventsOnSelectedDate,
-  moveDate, selectDate, selectedCalendar, selectedOccurrence, setNotice, settleEditorSave, syncEditorDates, toggleCalendarVisibility, visibleEvents, type AppState, type EditorState,
+  followOccurrence, rememberOccurrenceChange, moveDate, selectDate, selectedCalendar, selectedOccurrence, setNotice, settleEditorSave, syncEditorDates, toggleCalendarVisibility, searchableOccurrences, type AppState, type EditorState,
 } from "./state";
 import {
   cursorBar, disableKittyKeyboard, disableMouse, disablePaste, enableKittyKeyboard, enableMouse, enablePaste,
@@ -46,7 +47,8 @@ let spinnerTimer: ReturnType<typeof setInterval> | null = null;
 let launchingRemote = false;
 /** Why an --ssh launch fell back, shown once the local daemon connects. */
 let launchFallbackNotice: { text: string; kind: "info" | "error" } | null = null;
-const pending = new Map<string, string>();
+type PendingChange = { message: string; occurrenceDate?: string; undoDate?: string };
+const pending = new Map<string, PendingChange>();
 const promptController = new PromptController();
 const statusTimer = setInterval(() => scheduleRender(), 1000);
 
@@ -69,10 +71,20 @@ function notice(text: string, kind: "info" | "success" | "warning" | "error" = "
   scheduleRender();
 }
 
-function track(reqId: string, message: string): void { pending.set(reqId, message); }
+function track(reqId: string, message: string, occurrenceDate?: string): void { pending.set(reqId, { message, occurrenceDate }); }
+
+function undoOccurrence(): void {
+  const undo = state.undo;
+  if (!undo || undo.expectedRevision !== state.database.revision) { notice("No single-date change to undo.", "warning"); return; }
+  if (!client.connected || !state.occurrenceEdits) { notice("Cannot undo on this connection.", "warning"); return; }
+  const reqId = client.resetOccurrence(undo.id, undo.occurrenceDate, undo.expectedRevision, undo.restore);
+  state.undo = null;
+  pending.set(reqId, { message: "Single-date change undone.", undoDate: undo.occurrenceDate });
+}
 
 function applyRevision(revision: number): boolean {
   if (revision <= state.database.revision) return false;
+  state.undo = null;
   if (revision !== state.database.revision + 1) {
     client.bootstrap();
     return false;
@@ -82,10 +94,10 @@ function applyRevision(revision: number): boolean {
 }
 
 function settle(reqId: string): void {
-  const message = pending.get(reqId);
-  if (!message) return;
+  const change = pending.get(reqId);
+  if (!change) return;
   pending.delete(reqId);
-  notice(message, "success");
+  notice(change.message, "success");
 }
 
 /** The SSH progress view replaces the calendar while a route switch connects and loads. */
@@ -111,6 +123,8 @@ function onRouteStatus(event: Extract<ClientEvent, { type: "route_status" }>): v
   if (event.state === "connected") state.remoteAlias = event.mode === "remote" ? event.alias ?? null : null;
   if (event.state === "switching") setSshConnecting({ phase: "probing", message: event.message });
   else if (event.state === "connected" && event.switched) {
+    state.undo = null;
+    state.occurrenceEdits = false;
     setSshConnecting({
       phase: "loading",
       message: event.mode === "remote" ? `Loading remote Whale Cal daemon through SSH alias ${event.alias}…` : "Loading local Whale Cal daemon…",
@@ -133,6 +147,8 @@ function onClientEvent(event: ClientEvent): void {
   switch (event.type) {
     case "bootstrap":
       state.database = event.database;
+      state.occurrenceEdits = event.occurrenceEdits === true;
+      if (!state.occurrenceEdits || state.undo?.expectedRevision !== event.database.revision) state.undo = null;
       state.connected = true;
       if (state.sshConnecting?.phase === "loading") setSshConnecting(null);
       state.selectedCalendarIndex = Math.min(state.selectedCalendarIndex, Math.max(0, event.database.calendars.length - 1));
@@ -148,7 +164,11 @@ function onClientEvent(event: ClientEvent): void {
     case "event_updated": {
       if (applyRevision(event.revision)) {
         const index = state.database.events.findIndex(item => item.id === event.event.id);
+        const change = pending.get(event.reqId);
+        const previous = state.database.events[index];
+        if (change?.occurrenceDate && previous) rememberOccurrenceChange(state, previous, change.occurrenceDate);
         if (index === -1) state.database.events.push(event.event); else state.database.events[index] = event.event;
+        if (change?.undoDate && !state.editor && !state.scope && !state.confirmDelete) followOccurrence(state, event.event, change.undoDate);
       }
       if (state.view === "deadlines" && !state.dayOpen) deadlinesInView(state);
       settleEditorSave(state, event.reqId, event.event);
@@ -232,21 +252,20 @@ function openNewEditor(kind: CalendarItemKind = state.view === "deadlines" && !s
 function editSelected(): void {
   const occurrence = selectedOccurrence(state);
   if (!occurrence) { openNewEditor(); return; }
-  if (state.view === "deadlines" && !state.dayOpen) state.selectedDate = occurrence.startDate;
-  state.editor = createEditor(state, occurrence.event);
+  beginChange(state, "edit", occurrence);
 }
 
 function completeSelected(completed?: boolean): void {
   const occurrence = selectedOccurrence(state);
   if (!occurrence) { notice("No event is selected.", "warning"); return; }
   const done = completed ?? !eventIsCompleted(occurrence.event, occurrence.startDate);
-  track(client.completeEvent(occurrence.event.id, done, occurrence.startDate), `${done ? "Completed" : "Reopened"} “${occurrence.event.title}”.`);
+  track(client.completeEvent(occurrence.event.id, done, occurrence.occurrenceDate ?? occurrence.startDate), `${done ? "Completed" : "Reopened"} “${occurrence.event.title}”.`);
 }
 
 function confirmDelete(): void {
   const occurrence = selectedOccurrence(state);
   if (!occurrence) { notice("No event is selected.", "warning"); return; }
-  state.confirmDelete = occurrence.event;
+  beginChange(state, "delete", occurrence);
 }
 
 function createEvent(draft: EventDraft): void {
@@ -264,8 +283,18 @@ function saveEditor(editor: EditorState): void {
     editor.error = undefined;
     const original = editor.originalEvent;
     editor.saveDate = original?.startDate === draft.startDate ? state.selectedDate : draft.startDate;
-    if (original) {
-      const reqId = client.updateEvent(original.id, editorPatch(original, draft));
+    if (original && editor.occurrenceDate) {
+      if (!state.occurrenceEdits) throw new Error("This daemon does not support single-date changes.");
+      const { recurrence, ...patch } = editorPatch(original, draft);
+      if (!Object.keys(patch).length) { state.editor = null; return; }
+      // The daemon preserves duration on a start-only move. Respect an
+      // explicit end left in place in the editor instead.
+      if (patch.startDate) patch.endDate = draft.endDate;
+      editor.saving = client.updateOccurrence(original.id, editor.occurrenceDate, patch);
+      track(editor.saving, `Updated “${draft.title}” on ${draft.startDate}.`, editor.occurrenceDate);
+    } else if (original) {
+      if (nowRepeats(state, original)) throw new Error("This item now repeats. Select a date again.");
+      const reqId = client.updateEvent(original.id, editorPatch(original, draft), state.occurrenceEdits && !original.recurrence);
       editor.saving = reqId;
       track(reqId, `Updated “${draft.title}”.`);
     } else {
@@ -301,6 +330,7 @@ function execute(action: CommandAction): void {
     case "new": action.draft ? createEvent(action.draft) : openNewEditor(action.kind ?? "event"); return;
     case "edit": editSelected(); return;
     case "delete": confirmDelete(); return;
+    case "undo": undoOccurrence(); return;
     case "complete": completeSelected(action.completed); return;
     case "reload": client.bootstrap(); notice("Reloading canonical calendar…"); return;
     case "ssh_status": client.routeStatus(); return;
@@ -323,13 +353,13 @@ function execute(action: CommandAction): void {
     case "calendar_group": track(client.updateCalendar(action.id, { groupId: action.groupId }), action.groupId ? "Calendar moved into group." : "Calendar ungrouped."); return;
     case "search": {
       const query = action.query.toLowerCase();
-      const match = visibleEvents(state).find(event => `${event.title} ${event.location ?? ""} ${event.notes ?? ""}`.toLowerCase().includes(query));
+      const match = searchableOccurrences(state).find(({ event }) => `${event.title} ${event.location ?? ""} ${event.notes ?? ""}`.toLowerCase().includes(query));
       if (!match) { notice(`No event matches “${action.query}”.`, "warning"); return; }
       selectDate(state, match.startDate);
       state.view = "agenda";
-      const index = eventsOnSelectedDate(state).findIndex(item => item.event.id === match.id);
+      const index = eventsOnSelectedDate(state).findIndex(item => item.id === match.id);
       state.selectedEventIndex = Math.max(0, index);
-      notice(`Found “${match.title}”.`, "success");
+      notice(`Found “${match.event.title}”.`, "success");
       return;
     }
     case "error": notice(action.message, "error"); return;
@@ -442,7 +472,7 @@ function moveSelectedEvent(amount: number): void {
 function completeDeadlineSelection(completed: boolean): void {
   const targets = deadlineCompletionTargets(state).filter(item => eventIsCompleted(item.event, item.startDate) !== completed);
   if (!targets.length) { notice("No deadlines need that change."); return; }
-  for (const item of targets) track(client.completeEvent(item.event.id, completed, item.startDate), `${completed ? "Completed" : "Reopened"} “${item.event.title}”.`);
+  for (const item of targets) track(client.completeEvent(item.event.id, completed, item.occurrenceDate ?? item.startDate), `${completed ? "Completed" : "Reopened"} “${item.event.title}”.`);
 }
 
 function handleDeadlineKey(key: KeyEvent): void {
@@ -573,11 +603,19 @@ function handleKey(key: KeyEvent): void {
     return;
   }
   if (key.type === "ctrl-c") { cleanup(); return; }
-  if (state.confirmDelete) {
+  if (state.scope) handleScopeKey(state, key);
+  else if (state.confirmDelete) {
     if (key.type === "char" && key.char?.toLowerCase() === "y") {
-      const event = state.confirmDelete;
+      const target = state.confirmDelete;
       state.confirmDelete = null;
-      track(client.deleteEvent(event.id), `Deleted “${event.title}”.`);
+      if ("event" in target) {
+        if (!client.connected || !state.occurrenceEdits) notice("Cannot delete a single date on this connection.", "warning");
+        else {
+          const date = target.occurrenceDate ?? target.startDate;
+          track(client.deleteOccurrence(target.event.id, date), `Deleted “${target.event.title}” on ${target.startDate}.`, date);
+        }
+      } else if (nowRepeats(state, target)) notice("This item now repeats. Select a date again.", "warning");
+      else track(client.deleteEvent(target.id, state.occurrenceEdits && !target.recurrence), `Deleted “${target.title}”.`);
     } else if (key.type === "escape" || (key.type === "char" && key.char?.toLowerCase() === "n")) state.confirmDelete = null;
   } else if (state.helpOpen) {
     if (key.type === "escape" || (key.type === "char" && (key.char === "?" || key.char === "q"))) state.helpOpen = false;
@@ -588,6 +626,7 @@ function handleKey(key: KeyEvent): void {
     else if (result !== "handled") {
       if (isPromptFocused(state)) handlePromptKey(key);
       else if (handleViewNavigation(state, key)) { /* consumed g-prefix */ }
+      else if (state.focus === "calendar" && key.type === "char" && key.char === "u") undoOccurrence();
       else if (state.dayOpen && state.focus === "calendar") handleDayKey(key);
       else handleNormalKey(key);
     }
@@ -609,6 +648,13 @@ function clickPrompt(col: number): void {
 function handleMouse(event: MouseEvent): void {
   // The hidden calendar's controls must not stay clickable under the progress view.
   if (state.sshConnecting || state.helpOpen) return;
+  if (state.scope) {
+    if (event.action === "press" && event.button === 0) {
+      const hit = state.layout.actions.find(hit => hit.row === event.row && event.col >= hit.left && event.col <= hit.right);
+      if (hit?.action.startsWith("scope:")) { chooseScope(state, Number(hit.action.slice(6))); scheduleRender(); }
+    }
+    return;
+  }
   if (isPromptFocused(state) && !state.editor && !state.confirmDelete) {
     if (state.prompt.completion && (event.button === 64 || event.button === 65)) {
       cycleCompletion(state.prompt, event.button === 64 ? -1 : 1);
@@ -707,6 +753,7 @@ function handleMouse(event: MouseEvent): void {
         case "deadline-mark": markDeadline(state); break;
         case "deadline-mark-all": state.deadlineMarkedKeys = deadlinesInView(state).map(deadlineKey); break;
         case "deadline-clear": state.deadlineMarkedKeys = []; break;
+        case "undo": undoOccurrence(); break;
         case "new": openNewEditor(); break;
         case "edit": if (selectedOccurrence(state)) editSelected(); break;
         case "delete": confirmDelete(); break;
