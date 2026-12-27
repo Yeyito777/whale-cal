@@ -27,6 +27,28 @@ Set `CAL_CONFIG_DIR` to move all data/runtime files. By default they live in thi
 checkout's `config/` directory. Events are atomically persisted to
 `config/data/calendar.json`.
 
+## Recovering a damaged calendar
+
+Each save stages a separate last-good copy at `config/data/calendar.json.bak`.
+It contains the latest saved state, so it cannot undo an accidental deletion.
+A valid main file refreshes a missing or older backup at startup. If the backup
+is newer or unreadable, cald allows reads and blocks changes until you resolve
+the conflict and restart it.
+
+If the database is damaged, or missing while a backup exists, cald stops.
+The CLI and terminal launcher identify the file. To recover the backup, run
+this on the machine that owns the calendar, using the same `CAL_CONFIG_DIR`.
+
+```sh
+cald restore --yes
+```
+
+From a source checkout, use `bin/cald restore --yes`. Recovery requires an
+offline daemon and a valid backup. It preserves any damaged original as
+`calendar.json.corrupt-<timestamp>-<uuid>` and refuses to replace a healthy
+database or an unsupported format. If your service manager hasn't restarted
+cald after recovery, start it normally and check `cald status`.
+
 ## Install
 
 On macOS or Linux, install the commands and a persistent per-user daemon:

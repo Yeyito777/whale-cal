@@ -70,10 +70,15 @@ async function acquireWriterLock(): Promise<Database> {
   return lock;
 }
 
+function clearLoadFailure(): void {
+  try { unlinkSync(loadFailurePath); } catch { /* no previous failure */ }
+}
+
 async function restore(): Promise<void> {
   const lock = await acquireWriterLock();
   try {
     const preserved = restoreDatabase();
+    clearLoadFailure();
     console.log("Restored calendar.json from calendar.json.bak.");
     if (preserved) console.log(`Damaged original preserved at ${preserved}`);
   } finally { lock.close(); }
@@ -93,7 +98,7 @@ async function start(): Promise<void> {
     try { appendFileSync(loadFailurePath, "", { mode: 0o600 }); } catch { /* disk may be full */ }
     throw error;
   }
-  try { unlinkSync(loadFailurePath); } catch { /* no previous failure */ }
+  clearLoadFailure();
   let handler: ReturnType<typeof createHandler> | null = null;
   const server = new DaemonServer(SOCKET, (client, command) => handler?.(client, command));
   let stopping = false;

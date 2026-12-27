@@ -33,7 +33,12 @@ test("explicit restore preserves damaged bytes and never replaces a healthy data
     expect((await run("restore", ...args)).code).toBe(2);
     expect(readFileSync(main)).toEqual(damaged);
   }
+  const marker = join(root, "runtime/cald.load-error");
+  expect((await run()).code).toBe(1);
+  expect((await run("status")).stdout).toContain("cald restore --yes");
+  expect(existsSync(marker)).toBe(true);
   const restored = await run("restore", "--yes");
+  expect(existsSync(marker)).toBe(false);
   expect(restored.code).toBe(0);
   expect(readFileSync(main)).toEqual(saved);
   expect(readFileSync(backup)).toEqual(saved);
