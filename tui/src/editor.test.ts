@@ -80,3 +80,23 @@ test("single-day dates stay linked, but explicit multi-day end dates are preserv
   set(state.editor!, "startDate", "2026-09-18");
   expect(editorDraft(state, state.editor!).endDate).toBe("2026-09-20");
 });
+
+test("renaming a calendar in another client cannot silently move an open draft", () => {
+  const state = fixture();
+  state.database.calendars[0]!.name = "Renamed";
+  state.database.calendars.push({ ...state.database.calendars[0]!, id: "other", name: "Personal" });
+  expect(editorDraft(state, state.editor!).calendarId).toBe("personal");
+  state.database.calendars.shift();
+  expect(() => editorDraft(state, state.editor!)).toThrow("Calendar not found");
+});
+
+test("editing an event in similarly named calendars preserves its ID and rejects ambiguous moves", () => {
+  const state = fixture();
+  state.database.calendars.push(...["one", "two"].map(id => ({ ...state.database.calendars[0]!, name: "Lab", id })));
+  const event = { id: "weekly", title: "Lab", calendarId: "two", startDate: state.selectedDate, endDate: state.selectedDate, createdAt: "", updatedAt: "" };
+  expect(editorDraft(state, createEditor(state, event)).calendarId).toBe("two");
+  set(state.editor!, "calendar", "LAB");
+  expect(() => editorDraft(state, state.editor!)).toThrow("ambiguous");
+  set(state.editor!, "calendar", "two");
+  expect(editorDraft(state, state.editor!).calendarId).toBe("two");
+});

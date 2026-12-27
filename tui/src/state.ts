@@ -28,6 +28,7 @@ export interface EditorState {
   error?: string;
   saving?: string;
   originalDate?: DateKey;
+  originalCalendar?: Pick<Calendar, "id" | "name">;
   saveDate?: DateKey;
   lastStartDate?: DateKey;
   eventEnd?: { startDate: string; endDate: string; endTime: string };
@@ -183,6 +184,7 @@ export function createEditor(state: AppState, event?: CalendarEvent): EditorStat
   ];
   const editor: EditorState = {
     kind: event ? "edit" : "create", ...(event ? { eventId: event.id } : {}), fields,
+    originalCalendar: calendar && { id: calendar.id, name: calendar.name },
     active: 0, cursor: fields[0]!.value.length, mode: "insert", originalDate: event?.startDate, lastStartDate: event?.startDate ?? state.selectedDate,
   };
   if (event?.kind === "deadline") setEditorItemKind(editor, "deadline");
@@ -241,8 +243,20 @@ export function syncEditorDates(editor: EditorState): void {
 export function editorDraft(state: AppState, editor: EditorState): EventDraft {
   syncEditorDates(editor);
   const calendarName = field(editor, "calendar");
-  const calendar = state.database.calendars.find(item => item.name.toLowerCase() === calendarName.toLowerCase())
-    ?? state.database.calendars.find(item => item.id === calendarName);
+  // Names can change while a draft is open, or be shared by older calendars.
+  // Preserve the original ID until the user explicitly edits this field.
+  const original = editor.originalCalendar;
+  let calendar: Calendar | undefined;
+  if (original && original.name === calendarName) {
+    calendar = state.database.calendars.find(item => item.id === original.id);
+  } else {
+    calendar = state.database.calendars.find(item => item.id === calendarName);
+    if (!calendar) {
+      const matches = state.database.calendars.filter(item => item.name.toLowerCase() === calendarName.toLowerCase());
+      if (matches.length > 1) throw new Error("Calendar name is ambiguous. Use its ID.");
+      calendar = matches[0];
+    }
+  }
   if (!calendar) throw new Error(`Calendar not found: ${calendarName}`);
   const title = field(editor, "title");
   if (!title) throw new Error("Title is required.");
