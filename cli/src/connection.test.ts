@@ -54,8 +54,11 @@ test("a lost acknowledgment warns about uncertain saves without retrying", async
     server.listen(join(root, "runtime/cald.sock"));
     await once(server, "listening");
     expect(await run("event", "create", "--date", "2027-03-15", "--title", "Class")).toContain("before retrying");
+    expect(await run("event", "edit", "id", "--date", "2027-03-15", "--title", "Lab")).toContain("before retrying");
+    expect(await run("event", "delete", "id", "--date", "2027-03-15", "--yes")).toContain("before retrying");
+    expect(await run("event", "reset", "id", "--date", "2027-03-15", "--yes")).toContain("before retrying");
     expect(await run("calendars")).not.toContain("before retrying");
-    expect(received).toEqual(["create_event", "list_calendars"]);
+    expect(received).toEqual(["create_event", "update_occurrence", "delete_occurrence", "reset_occurrence", "list_calendars"]);
   } finally {
     server.close();
     rmSync(root, { recursive: true, force: true });
