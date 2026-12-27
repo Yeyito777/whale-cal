@@ -32,3 +32,32 @@ test("CLI keeps split UTF-8 characters in replies", async () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("a lost acknowledgment warns about uncertain saves without retrying", async () => {
+  const root = mkdtempSync(join(tmpdir(), "cal-cli-disconnect-"));
+  mkdirSync(join(root, "runtime"));
+  const received: string[] = [];
+  const server = createServer(socket => {
+    socket.once("data", chunk => {
+      received.push(JSON.parse(chunk.toString()).type);
+      socket.end();
+    });
+  });
+  const run = async (...args: string[]) => {
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), ...args], {
+      env: { ...process.env, CAL_CONFIG_DIR: root }, stdout: "ignore", stderr: "pipe",
+    });
+    expect(await child.exited).toBe(1);
+    return new Response(child.stderr).text();
+  };
+  try {
+    server.listen(join(root, "runtime/cald.sock"));
+    await once(server, "listening");
+    expect(await run("event", "create", "--date", "2027-03-15", "--title", "Class")).toContain("before retrying");
+    expect(await run("calendars")).not.toContain("before retrying");
+    expect(received).toEqual(["create_event", "list_calendars"]);
+  } finally {
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

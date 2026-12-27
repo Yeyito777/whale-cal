@@ -26,7 +26,7 @@ function hasRequestId(value: object): value is { reqId: string } {
   return "reqId" in value && typeof (value as { reqId?: unknown }).reqId === "string";
 }
 
-function requestPayload(command: Command | Record<string, unknown>, payload: string, timeoutMs = 5_000): Promise<Event> {
+function requestPayload(command: Command | Record<string, unknown>, payload: string, timeoutMs?: number): Promise<Event> {
   return new Promise((resolve, reject) => {
     let socket: Socket | null = null;
     let buffer = "";
@@ -45,11 +45,18 @@ function requestPayload(command: Command | Record<string, unknown>, payload: str
       else resolve(event!);
     };
 
-    const timer = setTimeout(() => finish(new CalConnectionError(`cald did not respond within ${timeoutMs}ms.`)), timeoutMs);
+    // A save waits for two staged files and the directory to reach disk.
+    // Losing its reply after submission does not mean the change failed.
+    const mutation = typeof command.type === "string" && /^(create|update|delete|complete)_/.test(command.type);
+    const timeout = timeoutMs ?? (mutation ? 15_000 : 5_000);
+    let submitted = false;
+    const interrupted = (message: string) => finish(new CalConnectionError(submitted
+      ? `${message} The change may have been saved. Check the calendar before retrying.` : message));
+    const timer = setTimeout(() => interrupted(`cald did not respond within ${timeout}ms.`), timeout);
     socket = connect(socketPath());
     socket.setNoDelay(true);
     socket.setEncoding("utf8");
-    socket.once("connect", () => socket!.write(payload));
+    socket.once("connect", () => { submitted = mutation; socket!.write(payload); });
     socket.on("data", chunk => {
       buffer += chunk;
       let newline: number;
@@ -59,7 +66,7 @@ function requestPayload(command: Command | Record<string, unknown>, payload: str
         if (!line.trim()) continue;
         let event: Event;
         try { event = JSON.parse(line) as Event; }
-        catch { finish(new CalConnectionError("cald returned malformed JSON.")); return; }
+        catch { interrupted("cald returned malformed JSON."); return; }
         const eventRequestId = "reqId" in event ? event.reqId : undefined;
         if (event.type === "error" && (!requestId || !event.reqId || event.reqId === requestId)) {
           finish(new CalConnectionError(event.message));
@@ -75,20 +82,20 @@ function requestPayload(command: Command | Record<string, unknown>, payload: str
       const suffix = (error as NodeJS.ErrnoException).code === "ENOENT" || (error as NodeJS.ErrnoException).code === "ECONNREFUSED"
         ? " Is cald running? Start it with `bun run daemon` from the Whale Cal project."
         : "";
-      finish(new CalConnectionError(loadFailureMessage() ?? `Cannot connect to cald at ${socketPath()}: ${error.message}.${suffix}`));
+      interrupted(loadFailureMessage() ?? `Cannot connect to cald at ${socketPath()}: ${error.message}.${suffix}`);
     });
     socket.once("close", () => {
-      if (!settled) finish(new CalConnectionError("cald closed the connection before replying."));
+      if (!settled) interrupted("cald closed the connection before replying.");
     });
   });
 }
 
 /** Perform one typed request over cald's newline-delimited JSON Unix-socket protocol. */
-export function request(command: Command | Record<string, unknown>, timeoutMs = 5_000): Promise<Event> {
+export function request(command: Command | Record<string, unknown>, timeoutMs?: number): Promise<Event> {
   return requestPayload(command, JSON.stringify(command) + "\n", timeoutMs);
 }
 
 /** Forward a validated single-line JSON command without rewriting its UTF-8 text. */
-export function requestRaw(source: string, command: Record<string, unknown>, timeoutMs = 5_000): Promise<Event> {
+export function requestRaw(source: string, command: Record<string, unknown>, timeoutMs?: number): Promise<Event> {
   return requestPayload(command, source.endsWith("\n") ? source : source + "\n", timeoutMs);
 }
