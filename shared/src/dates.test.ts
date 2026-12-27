@@ -41,6 +41,33 @@ describe("recurrence expansion", () => {
     expect(occurrences[0]?.id).toBe("event@2026-09-07");
   });
 
+  test("late windows skip past years without renumbering a series", () => {
+    let steps = 0;
+    const daily = { ...base, recurrence: { frequency: "daily" as const, get interval() { steps++; return 2; } } };
+    const start = addDays(base.startDate, 20_000);
+    const [item] = occurrencesForRange([daily], start, start);
+    expect(item).toMatchObject({ occurrenceIndex: 10_000, startDate: start, id: `event@${start}` });
+    expect(steps).toBeLessThan(30);
+  });
+
+  test("clamped recurrences can overlap the window after their inclusive limit", () => {
+    const monthly = { ...base, startDate: "2024-01-31", endDate: "2024-02-02",
+      recurrence: { frequency: "monthly" as const, interval: 1, until: "2024-02-29" } };
+    expect(occurrencesForRange([monthly], "2024-03-02", "2024-04-30")).toMatchObject([
+      { startDate: "2024-02-29", endDate: "2024-03-02", occurrenceIndex: 1 },
+    ]);
+    const yearly = { ...base, startDate: "2024-02-29", endDate: "2024-03-01",
+      recurrence: { frequency: "yearly" as const, interval: 2, count: 3 } };
+    expect(occurrencesForRange([yearly], "2026-03-01", "2030-03-01").map(item => item.startDate))
+      .toEqual(["2026-02-28", "2028-02-29"]);
+  });
+
+  test("stops at the end of the four-digit calendar", () => {
+    const yearly = { ...base, startDate: "9999-01-01", endDate: "9999-01-01",
+      recurrence: { frequency: "yearly" as const, interval: 1 } };
+    expect(occurrencesForRange([yearly], yearly.startDate, "9999-12-31")).toHaveLength(1);
+  });
+
   test("preserves duration for multi-day recurrences", () => {
     const recurring = { ...base, endDate: "2026-09-01" };
     const occurrences = occurrencesForRange([recurring], "2026-09-07", "2026-09-08");

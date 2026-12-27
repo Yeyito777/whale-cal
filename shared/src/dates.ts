@@ -157,6 +157,21 @@ function nextOccurrenceDate(base: DateKey, rule: RecurrenceRule, index: number):
   }
 }
 
+// The last recurrence period reached by this day. For months and years
+// the actual (possibly clamped) start may still be later in that period.
+function periodIndex(base: DateKey, rule: RecurrenceRule, day: DateKey): number {
+  const years = Number(day.slice(0, 4)) - Number(base.slice(0, 4));
+  switch (rule.frequency) {
+    case "yearly": return Math.floor(years / rule.interval);
+    case "monthly": {
+      const months = years * 12 + Number(day.slice(5, 7)) - Number(base.slice(5, 7));
+      return Math.floor(months / rule.interval);
+    }
+    case "weekly": return Math.floor(daysBetween(base, day) / (7 * rule.interval));
+    case "daily": return Math.floor(daysBetween(base, day) / rule.interval);
+  }
+}
+
 function occurrenceOverlaps(start: DateKey, end: DateKey, rangeStart: DateKey, rangeEnd: DateKey): boolean {
   return start <= rangeEnd && end >= rangeStart;
 }
@@ -169,7 +184,7 @@ export function occurrencesForRange(
 ): EventOccurrence[] {
   const output: EventOccurrence[] = [];
   for (const event of events) {
-    const duration = Math.max(0, daysBetween(event.startDate, event.endDate));
+    if (event.startDate > rangeEnd) continue;
     const rule = event.recurrence;
     if (!rule) {
       if (occurrenceOverlaps(event.startDate, event.endDate, rangeStart, rangeEnd)) {
@@ -178,12 +193,18 @@ export function occurrencesForRange(
       continue;
     }
 
-    const maxCount = Math.min(rule.count ?? 100_000, 100_000);
-    for (let index = 0; index < maxCount; index++) {
-      const start = nextOccurrenceDate(event.startDate, rule, index);
-      if (rule.until && start > rule.until) break;
-      if (start > rangeEnd) break;
-      const end = addDays(start, duration);
+    const duration = event.startDate === event.endDate ? 0 : daysBetween(event.startDate, event.endDate);
+    // An occurrence starting before the window may carry into it. Count and
+    // until always apply to starts, and indexes stay anchored to the series.
+    const earliest = rangeStart <= event.endDate ? event.startDate : duration ? addDays(rangeStart, -duration) : rangeStart;
+    const latest = rule.until && rule.until < rangeEnd ? rule.until : rangeEnd;
+    if (earliest > latest) continue;
+    const first = earliest === event.startDate ? 0 : periodIndex(event.startDate, rule, earliest);
+    const last = Math.min((rule.count ?? 100_000) - 1, periodIndex(event.startDate, rule, latest));
+    for (let index = first; index <= last; index++) {
+      const start = index === 0 ? event.startDate : nextOccurrenceDate(event.startDate, rule, index);
+      if (start > latest) break;
+      const end = duration ? addDays(start, duration) : start;
       if (occurrenceOverlaps(start, end, rangeStart, rangeEnd)) {
         output.push({
           id: index === 0 ? event.id : `${event.id}@${start}`,
