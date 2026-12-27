@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { eventIsCompleted, isDateKey, isTimeKey, occurrencesOnDate } from "@whale-cal/shared/dates";
@@ -50,50 +50,104 @@ function cleanRecurrence(value: RecurrenceRule | undefined): RecurrenceRule | un
   };
 }
 
+function uniqueIds(records: { id: string }[]): boolean {
+  const seen = new Set<string>();
+  for (const item of records) {
+    if (!item || typeof item.id !== "string" || !item.id || seen.has(item.id)) return false;
+    seen.add(item.id);
+  }
+  return true;
+}
+
 function looksLikeDatabase(value: unknown): value is CalendarDatabase {
   if (!value || typeof value !== "object") return false;
   const db = value as Partial<CalendarDatabase>;
-  return db.version === 1 && Number.isInteger(db.revision) && Array.isArray(db.calendars) && Array.isArray(db.events);
+  if (db.version !== 1 || !Number.isSafeInteger(db.revision) || db.revision! < 0 ||
+      !Array.isArray(db.calendars) || !Array.isArray(db.events) ||
+      (db.groups !== undefined && !Array.isArray(db.groups))) return false;
+  const groups = db.groups ?? [];
+  if (!uniqueIds(groups) || !uniqueIds(db.calendars) || !uniqueIds(db.events)) return false;
+  const groupIds = new Set(groups.map(group => group.id));
+  const calendarIds = new Set(db.calendars.map(calendar => calendar.id));
+  // Check persisted data shapes and references, independently of rules for new drafts.
+  if (groups.some(group => typeof group.name !== "string")) return false;
+  if (db.calendars.some(calendar => typeof calendar.name !== "string" || typeof calendar.color !== "string" ||
+      typeof calendar.visible !== "boolean" || (calendar.groupId !== undefined && !groupIds.has(calendar.groupId)))) return false;
+  return db.events.every(event =>
+    calendarIds.has(event.calendarId) && typeof event.title === "string" &&
+    (event.kind === undefined || event.kind === "event" || event.kind === "deadline") &&
+    isDateKey(event.startDate) && isDateKey(event.endDate) &&
+    (event.startTime === undefined || isTimeKey(event.startTime)) &&
+    (event.endTime === undefined || isTimeKey(event.endTime)) &&
+    (event.location === undefined || typeof event.location === "string") &&
+    (event.notes === undefined || typeof event.notes === "string") &&
+    (event.completed === undefined || typeof event.completed === "boolean") &&
+    (event.completedDates === undefined || (Array.isArray(event.completedDates) && event.completedDates.every(isDateKey))) &&
+    (event.recurrence === undefined || (Number.isInteger(event.recurrence?.interval) && !!cleanRecurrence(event.recurrence))));
 }
 
 export class CalendarStore {
   private db: CalendarDatabase;
+  // Reuse the bytes already serialized for disk. Rollback must also work if disk reads fail.
+  private committed!: string;
 
   constructor(private readonly path = databasePath()) {
     this.db = this.load();
   }
 
   private load(): CalendarDatabase {
-    if (!existsSync(this.path)) {
+    if (!lstatSync(this.path, { throwIfNoEntry: false })) {
       const initial = defaultDatabase();
       this.write(initial);
       return initial;
     }
     try {
-      const parsed: unknown = JSON.parse(readFileSync(this.path, "utf8"));
+      this.committed = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(this.path));
+      const parsed: unknown = JSON.parse(this.committed);
       if (!looksLikeDatabase(parsed)) throw new Error("unsupported or malformed database structure");
       if (parsed.calendars.length === 0) throw new Error("database has no calendars");
       return parsed;
     } catch (error) {
-      const backup = `${this.path}.corrupt-${Date.now()}`;
-      try { renameSync(this.path, backup); } catch { /* best effort */ }
-      log("error", `store: moved unreadable database to ${backup}: ${error instanceof Error ? error.message : String(error)}`);
-      const initial = defaultDatabase();
-      this.write(initial);
-      return initial;
+      throw new Error(`Cannot load ${this.path}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
   }
 
   private write(db: CalendarDatabase): void {
-    mkdirSync(dirname(this.path), { recursive: true });
+    const contents = JSON.stringify(db, null, 2) + "\n";
+    const directory = dirname(this.path);
+    mkdirSync(directory, { recursive: true });
     const temp = `${this.path}.${process.pid}.${randomUUID()}.tmp`;
-    writeFileSync(temp, JSON.stringify(db, null, 2) + "\n", { mode: 0o600 });
-    renameSync(temp, this.path);
+    const fd = openSync(temp, "wx", 0o600);
+    try {
+      try {
+        writeFileSync(fd, contents);
+        fsyncSync(fd);
+      } finally { closeSync(fd); }
+      renameSync(temp, this.path);
+    } catch (error) {
+      try { unlinkSync(temp); } catch { /* preserve the original error */ }
+      throw error;
+    }
+    this.committed = contents;
+
+    // The replacement is already visible. Do not roll it back in memory if directory sync fails.
+    if (process.platform !== "win32") {
+      try {
+        const dir = openSync(directory, "r");
+        try { fsyncSync(dir); } finally { closeSync(dir); }
+      } catch (error) {
+        log("error", `store: saved ${this.path} but could not sync its directory: ${error}`);
+      }
+    }
   }
 
   private commit(): void {
     this.db.revision++;
-    this.write(this.db);
+    try { this.write(this.db); }
+    catch (error) {
+      this.db = JSON.parse(this.committed);
+      throw error;
+    }
   }
 
   snapshot(): CalendarDatabase {
