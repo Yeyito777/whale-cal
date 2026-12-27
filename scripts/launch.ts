@@ -3,7 +3,7 @@ import { connect } from "node:net";
 import { resolve } from "node:path";
 import { existsSync } from "node:fs";
 import { loadFailureMessage } from "../shared/src/lifecycle";
-import { isWindows, socketPath } from "../shared/src/paths";
+import { configDir, isWindows, socketPath } from "../shared/src/paths";
 import { offerEarlySshProcess } from "../tui/src/early-ssh";
 import { LAUNCH_USAGE, parseLaunchArgs, type LaunchOptions } from "../tui/src/launch-args";
 import { spawnReusingSshProxy } from "../tui/src/ssh-mux";
@@ -38,7 +38,7 @@ function probe(timeoutMs = 350): Promise<boolean> {
 async function ensureDaemon(): Promise<void> {
   if (await probe()) return;
   const daemon = spawn(process.execPath, [resolve(root, "scripts/supervise-daemon.ts")], {
-    detached: true, stdio: "ignore", cwd: root,
+    detached: true, stdio: "ignore", cwd: root, env: { ...process.env, CAL_CONFIG_DIR: configDir() },
   });
   daemon.unref();
   for (let attempt = 0; attempt < 40; attempt++) {

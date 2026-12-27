@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { CalendarStore } from "./store";
 
 let root: string, data: string, main: string, backup: string, saved: Buffer<ArrayBuffer>;
@@ -81,4 +81,16 @@ test("invalid and missing backups, newer formats and non-files are refused witho
   expect((await run("restore", "--yes")).code).toBe(1);
   expect(statSync(main).isDirectory()).toBe(true);
   expect(readdirSync(data).sort()).toEqual(["calendar.json", "calendar.json.bak"]);
+});
+
+test("the supervisor restores the caller’s calendar even when it changes directories", async () => {
+  const project = resolve(import.meta.dir, "../..");
+  const caller = join(project, "daemon");
+  writeFileSync(main, "damaged");
+  const child = Bun.spawn([process.execPath, join(project, "scripts/supervise-daemon.ts"), "restore", "--yes"], {
+    cwd: caller, env: { ...process.env, CAL_CONFIG_DIR: relative(caller, root), CAL_DISABLE_FILE_LOG: "1" },
+    stdout: "ignore", stderr: "inherit",
+  });
+  expect(await child.exited).toBe(0);
+  expect(readFileSync(main)).toEqual(saved);
 });

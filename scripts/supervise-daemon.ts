@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { resolve } from "node:path";
+import { configDir } from "../shared/src/paths";
 import { DAEMON_RESTART_EXIT_CODE } from "../shared/src/lifecycle";
 
 const root = resolve(import.meta.dir, "..");
@@ -17,7 +18,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
 }
 
 async function runDaemon(): Promise<number> {
-  child = spawn(process.execPath, [daemon, ...daemonArgs], { cwd: root, env: process.env, stdio: "inherit" });
+  child = spawn(process.execPath, [daemon, ...daemonArgs], { cwd: root, env: { ...process.env, CAL_CONFIG_DIR: configDir() }, stdio: "inherit" });
   const exitCode = await new Promise<number>(resolveExit => {
     let settled = false;
     const finish = (code: number) => {
