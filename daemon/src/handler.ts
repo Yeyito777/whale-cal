@@ -43,7 +43,7 @@ export function createHandler(server: DaemonServer, store: CalendarStore, lifecy
           }
           return;
         case "bootstrap":
-          server.send(client, { type: "bootstrap", database: store.snapshot() });
+          server.send(client, { type: "bootstrap", database: store.snapshot(), occurrenceEdits: true });
           return;
         case "list_calendars": {
           const database = store.snapshot();
@@ -79,18 +79,22 @@ export function createHandler(server: DaemonServer, store: CalendarStore, lifecy
           if (command.calendarId && !calendar) throw new Error("Calendar not found.");
           const visibleIds = new Set(database.calendars.filter(item => command.includeHidden || item.visible).map(item => item.id));
           const query = command.query?.trim().toLocaleLowerCase();
-          const events = database.events.filter(item => {
+          // A single date may be in another calendar or match a different query.
+          const occurrences = occurrencesForRange(database.events, command.from, command.to).filter(({ event: item }) => {
             if (calendar && item.calendarId !== calendar.id) return false;
             if (!visibleIds.has(item.calendarId)) return false;
             if (!query) return true;
             return [item.title, item.location, item.notes].some(value => value?.toLocaleLowerCase().includes(query));
           });
+          // Never repeat every override (including notes on hidden calendars)
+          // in each list result. get_event and bootstrap supply the full series.
+          for (const occurrence of occurrences) delete occurrence.event.exceptions;
           server.send(client, {
             type: "events_list",
             reqId: command.reqId,
             from: command.from,
             to: command.to,
-            occurrences: occurrencesForRange(events, command.from, command.to),
+            occurrences,
             revision: database.revision,
           });
           return;
@@ -107,7 +111,15 @@ export function createHandler(server: DaemonServer, store: CalendarStore, lifecy
           event = { type: "event_created", reqId: command.reqId, event: created, revision: store.revision };
           break;
         }
+        case "update_occurrence":
+        case "delete_occurrence":
+        case "reset_occurrence": {
+          const updated = store.changeOccurrence(command.id, command.occurrenceDate, command);
+          event = { type: "event_updated", reqId: command.reqId, event: updated, revision: store.revision };
+          break;
+        }
         case "update_event": {
+          if ("occurrenceDate" in command) throw new Error("Use update_occurrence to change one date.");
           const updated = store.updateEvent(command.id, command.patch);
           event = { type: "event_updated", reqId: command.reqId, event: updated, revision: store.revision };
           break;
@@ -118,6 +130,7 @@ export function createHandler(server: DaemonServer, store: CalendarStore, lifecy
           break;
         }
         case "delete_event":
+          if ("occurrenceDate" in command) throw new Error("Use delete_occurrence to remove one date.");
           store.deleteEvent(command.id);
           event = { type: "event_deleted", reqId: command.reqId, id: command.id, revision: store.revision };
           break;

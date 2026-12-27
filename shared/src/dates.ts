@@ -147,7 +147,7 @@ export function formatEventTime(event: Pick<CalendarEvent, "startTime" | "endTim
   return event.endTime ? `${event.startTime}–${event.endTime}` : event.startTime;
 }
 
-function nextOccurrenceDate(base: DateKey, rule: RecurrenceRule, index: number): DateKey {
+export function nextOccurrenceDate(base: DateKey, rule: RecurrenceRule, index: number): DateKey {
   const amount = rule.interval * index;
   switch (rule.frequency) {
     case "daily": return addDays(base, amount);

@@ -49,3 +49,54 @@ describe("daemon lifecycle commands", () => {
     expect(sent).toEqual([{ type: "error", reqId: "restart-unsupported", message: "This daemon instance cannot restart itself." }]);
   });
 });
+
+test("one-date commands broadcast series updates and query the changed calendar and fields", () => {
+  root = mkdtempSync(join(tmpdir(), "whale-cal-scope-"));
+  const store = new CalendarStore(join(root, "calendar.json"));
+  const hidden = store.createCalendar("Hidden");
+  store.updateCalendar(hidden.id, { visible: false });
+  const { id } = store.createEvent({
+    title: "Lecture", startDate: "2026-03-01", calendarId: hidden.id,
+    recurrence: { frequency: "weekly", interval: 1, count: 3 },
+  });
+  const visible = store.snapshot().calendars[0]!.id;
+  const sent: Event[] = [], broadcast: Event[] = [];
+  const server = {
+    send: (_client: ClientConnection, event: Event) => sent.push(event),
+    broadcast: (event: Event) => broadcast.push(event),
+  } as unknown as DaemonServer;
+  const handle = createHandler(server, store);
+  const client = {} as ClientConnection;
+  const occurrenceDate = "2026-03-08";
+  const patch = { calendarId: visible, title: "Seminar", startDate: "2026-03-25" };
+  handle(client, { type: "update_occurrence", reqId: "edit", id, occurrenceDate, patch });
+  const changed = store.snapshot();
+  expect(broadcast).toEqual([{ type: "event_updated", reqId: "edit", event: changed.events[0]!, revision: changed.revision }]);
+  handle(client, { type: "bootstrap" });
+  expect(sent.pop()).toEqual({ type: "bootstrap", database: changed, occurrenceEdits: true });
+  const list = { type: "list_events", from: "2026-03-01", to: "2026-03-31", reqId: "list" } as const;
+  handle(client, { ...list, query: "SEMINAR", calendarId: visible });
+  const response = sent.pop();
+  if (response?.type !== "events_list") throw new Error("Expected list");
+  expect(response.occurrences).toMatchObject([{ occurrenceDate, startDate: patch.startDate, event: patch }]);
+  expect(response.occurrences[0]!.event.exceptions).toBeUndefined();
+  handle(client, { ...list, query: "Lecture" });
+  expect(sent.pop()).toMatchObject({ type: "events_list", occurrences: [] });
+  handle(client, { ...list, calendarId: hidden.id, includeHidden: true });
+  expect(sent.pop()).toMatchObject({ type: "events_list", occurrences: [
+    { startDate: "2026-03-01" }, { startDate: "2026-03-15" },
+  ] });
+  handle(client, { type: "delete_occurrence", reqId: "skip", id, occurrenceDate });
+  expect(broadcast.pop()).toMatchObject({ type: "event_updated", reqId: "skip", event: { id, exceptions: { [occurrenceDate]: null } } });
+  handle(client, { type: "reset_occurrence", reqId: "restore", id, occurrenceDate });
+  expect(broadcast.pop()).toMatchObject({ type: "event_updated", reqId: "restore", event: { id } });
+  expect(store.snapshot().events[0]!.exceptions).toBeUndefined();
+
+  // Misrouted per-date commands must never fall through to a series mutation.
+  const before = store.snapshot();
+  const args = { id, reqId: "bad", occurrenceDate };
+  handle(client, { type: "delete_event", ...args });
+  handle(client, { type: "update_event", ...args, patch });
+  expect(sent.map(item => item.type)).toEqual(["error", "error"]);
+  expect(store.snapshot()).toEqual(before);
+});

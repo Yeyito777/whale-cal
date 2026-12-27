@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { eventIsCompleted, isDateKey, isTimeKey, occurrencesOnDate } from "@whale-cal/shared/dates";
-import type { Calendar, CalendarGroup, CalendarPatch, CalendarDatabase, CalendarEvent, EventDraft, EventPatch, RecurrenceRule } from "@whale-cal/shared/types";
+import { addDays, applyOccurrencePatch, daysBetween, eventIsCompleted, isDateKey, isTimeKey, scheduledOccurrence } from "@whale-cal/shared/dates";
+import type { Calendar, CalendarGroup, CalendarPatch, CalendarDatabase, CalendarEvent, EventDraft, EventPatch, OccurrencePatch, RecurrenceRule } from "@whale-cal/shared/types";
 import { databasePath } from "@whale-cal/shared/paths";
 import { databaseFileInfo, readDatabaseFile, replaceFile, saveDatabase, warnStorage } from "./database-files";
+import { checkPatch, checkSeriesChanges, differences, forStorage, fromStorage, type OccurrenceChange } from "./occurrences";
 import { CALENDAR_COLORS, nextCalendarColor } from "./calendar-colors";
 
 function nowIso(): string { return new Date().toISOString(); }
@@ -99,9 +100,9 @@ function parseDatabase(path: string, bytes: Buffer): { contents: string; db: Cal
     throw new Error(`Cannot load ${path}: unsupported database version`);
   }
   try {
-    if (looksLikeDatabase(parsed) && parsed.calendars.length) return { contents, db: parsed };
+    if (looksLikeDatabase(parsed) && parsed.calendars.length) return { contents, db: fromStorage(parsed) };
   } catch (error) {
-    // cleanRecurrence throws on invalid rule values.
+    // Invalid rules and occurrence records also fail closed.
     throw new DamagedDatabase(`Cannot load ${path}: ${error}`);
   }
   throw new DamagedDatabase(`Cannot load ${path}: malformed database structure`);
@@ -178,7 +179,7 @@ export class CalendarStore {
 
   private write(db: CalendarDatabase): void {
     if (this.backupConflict) throw new Error(this.backupConflict);
-    const contents = JSON.stringify(db, null, 2) + "\n";
+    const contents = JSON.stringify(forStorage(db), null, 2) + "\n";
     saveDatabase(this.path, contents);
     this.committed = contents;
   }
@@ -187,7 +188,7 @@ export class CalendarStore {
     this.db.revision++;
     try { this.write(this.db); }
     catch (error) {
-      this.db = JSON.parse(this.committed);
+      this.db = fromStorage(JSON.parse(this.committed));
       throw error;
     }
   }
@@ -246,29 +247,76 @@ export class CalendarStore {
     return structuredClone(event);
   }
 
-  updateEvent(id: string, patch: EventPatch): CalendarEvent {
-    const index = this.db.events.findIndex(item => item.id === id);
-    if (index === -1) throw new Error("Event not found.");
-    const old = this.db.events[index]!;
+  private patchedDraft(old: CalendarEvent, patch: EventPatch, moveSpan = false) {
     const startDate = patch.startDate ?? old.startDate;
     const singleDay = old.endDate === old.startDate || patch.kind === "deadline";
-    const normalized = this.normalizeDraft({
+    const endDate = singleDay ? startDate : moveSpan && patch.startDate && !patch.endDate
+      ? addDays(startDate, daysBetween(old.startDate, old.endDate)) : old.endDate;
+    return this.normalizeDraft({
       kind: patch.kind === undefined ? old.kind : patch.kind,
       calendarId: patch.calendarId ?? old.calendarId,
       title: patch.title ?? old.title,
       startDate,
-      endDate: patch.endDate ?? (singleDay ? startDate : old.endDate),
+      endDate: patch.endDate ?? endDate,
       startTime: "startTime" in patch ? patch.startTime ?? undefined : old.startTime,
       endTime: "endTime" in patch ? patch.endTime ?? undefined : patch.kind === "deadline" ? undefined : old.endTime,
       location: "location" in patch ? patch.location ?? undefined : old.location,
       notes: "notes" in patch ? patch.notes ?? undefined : old.notes,
       recurrence: "recurrence" in patch ? patch.recurrence ?? undefined : old.recurrence,
     });
+  }
+
+  updateEvent(id: string, patch: EventPatch): CalendarEvent {
+    const index = this.db.events.findIndex(item => item.id === id);
+    if (index === -1) throw new Error("Event not found.");
+    const old = this.db.events[index]!;
+    const normalized = this.patchedDraft(old, patch);
     const completion = normalized.recurrence
       ? { completedDates: old.recurrence ? old.completedDates : old.completed ? [normalized.startDate] : undefined }
       : { completed: old.recurrence ? eventIsCompleted(old, normalized.startDate) : old.completed };
     const event: CalendarEvent = { id: old.id, ...normalized, ...completion, createdAt: old.createdAt, updatedAt: nowIso() };
+    if (old.exceptions) {
+      event.exceptions = old.exceptions;
+      checkSeriesChanges(event, draft => this.normalizeDraft(draft));
+    }
     this.db.events[index] = event;
+    this.commit();
+    return structuredClone(event);
+  }
+
+  changeOccurrence(id: string, date: string, change: OccurrenceChange): CalendarEvent {
+    const event = this.db.events.find(item => item.id === id);
+    if (!event) throw new Error("Event not found.");
+    if (!isDateKey(date)) throw new Error("Occurrence date must use YYYY-MM-DD.");
+    const slot = scheduledOccurrence(event, date);
+    const previous = event.exceptions?.[date];
+    const reset = change.type === "reset_occurrence";
+    if (reset && change.expectedRevision !== undefined && change.expectedRevision !== this.revision) {
+      throw new Error("The calendar changed. Cannot undo this edit.");
+    }
+    if (!reset && (!slot || previous === null)) throw new Error("No recurring occurrence starts on that date.");
+
+    let next: OccurrencePatch | undefined | null;
+    if (change.type === "delete_occurrence") {
+      next = null;
+    } else if (reset && change.restore === undefined) {
+      // A legacy writer could have changed the recurrence since the edit.
+      // Permit clearing a dormant override even if its slot no longer exists.
+      if (previous === undefined) throw new Error("This date has no change to reset.");
+    } else {
+      if (!slot) throw new Error("No recurring occurrence starts on that date.");
+      const patch = reset ? change.restore! : change.patch;
+      checkPatch(patch);
+      const current = applyOccurrencePatch(slot, !reset && previous ? previous : {}).event;
+      const effective = this.patchedDraft({ ...current, recurrence: undefined }, patch, true);
+      next = differences(slot, effective);
+    }
+    const exceptions = { ...event.exceptions };
+    if (next === undefined) delete exceptions[date];
+    else exceptions[date] = next;
+    if (Object.keys(exceptions).length) event.exceptions = exceptions;
+    else delete event.exceptions;
+    event.updatedAt = nowIso();
     this.commit();
     return structuredClone(event);
   }
@@ -279,7 +327,9 @@ export class CalendarStore {
     if (typeof completed !== "boolean") throw new Error("Completed must be a boolean.");
     if (event.recurrence && !occurrenceDate) throw new Error("Recurring completion requires the occurrence start date.");
     if (occurrenceDate !== undefined && (!isDateKey(occurrenceDate) ||
-      !occurrencesOnDate([event], occurrenceDate).some(item => item.startDate === occurrenceDate))) {
+      (event.recurrence
+        ? !scheduledOccurrence(event, occurrenceDate) || event.exceptions?.[occurrenceDate] === null
+        : event.startDate !== occurrenceDate))) {
       throw new Error("No occurrence starts on that date.");
     }
     if (eventIsCompleted(event, occurrenceDate) === completed) return structuredClone(event);
@@ -337,7 +387,10 @@ export class CalendarStore {
     const index = this.db.calendars.findIndex(item => item.id === id);
     if (index === -1) throw new Error("Calendar not found.");
     if (this.db.calendars.length === 1) throw new Error("The last calendar cannot be deleted.");
-    if (this.db.events.some(event => event.calendarId === id)) throw new Error("Move or delete this calendar's events first.");
+    if (this.db.events.some(event => event.calendarId === id ||
+      Object.values(event.exceptions ?? {}).some(patch => patch?.calendarId === id))) {
+      throw new Error("Move or delete this calendar's events first.");
+    }
     this.db.calendars.splice(index, 1);
     this.commit();
   }
