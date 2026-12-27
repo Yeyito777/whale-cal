@@ -34,10 +34,15 @@ export function handleDeadlineScroll(state: AppState, key: KeyEvent): boolean {
   const next = clamp(start + direction * amount, view.total - view.height);
   const end = next + view.height - 1;
   const visible = view.entries.filter(entry => entry.top >= next && entry.bottom <= end);
-  const candidates = visible.length ? visible : view.entries.filter(entry => entry.top <= end && entry.bottom >= next);
-  if (!candidates.length) return true;
+  // A short page can contain just a subtitle or section heading. Re-revealing
+  // the same partial item would undo every keypress and trap the selection.
+  if (!visible.length) {
+    const adjacent = view.entries[current.index + direction];
+    if (!adjacent) return true;
+    visible.push(adjacent);
+  }
   const targetRow = page ? direction > 0 ? next : end : line ? current.top : current.top + direction * amount;
-  const target = candidates.reduce((best, entry) => {
+  const target = visible.reduce((best, entry) => {
     const a = Math.abs(entry.top - targetRow), b = Math.abs(best.top - targetRow);
     return a < b || a === b && (direction > 0 ? entry.top > best.top : entry.top < best.top) ? entry : best;
   });

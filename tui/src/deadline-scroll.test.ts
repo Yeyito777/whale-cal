@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { todayKey } from "@whale-cal/shared/dates";
+import { addDays, todayKey } from "@whale-cal/shared/dates";
 import { createState, moveDeadlineSelection, setDeadlineFilter } from "./state";
 import { buildFrame } from "./render";
 import { handleDeadlineScroll, revealDeadline, type DeadlineListViewport } from "./deadline-scroll";
@@ -104,6 +104,26 @@ test("short deadline screens never publish controls beneath the footer", () => {
     for (const hit of s.layout.actions) {
       const lastRow = hit.action.startsWith("deadline-") ? s.layout.bodyBottom - 1 : s.rows - 5;
       expect(hit.row).toBeLessThanOrEqual(lastRow);
+    }
+  }
+});
+
+test("short lists scroll past subtitles and gaps between headings in both directions", () => {
+  for (const rows of [12, 13, 14, 15]) {
+    const s = fixture();
+    s.rows = rows;
+    s.database.events = s.database.events.slice(0, 3).map((item, index) => {
+      const date = addDays(todayKey(), index * 40);
+      return { ...item, startDate: date, endDate: date };
+    });
+    buildFrame(s);
+    for (const [forward, backward] of [["ctrl-e", "ctrl-y"], ["ctrl-d", "ctrl-u"], ["ctrl-f", "ctrl-b"]] as const) {
+      for (const type of [forward, backward]) {
+        for (let i = 0; i < 10; i++) handleDeadlineScroll(s, { type });
+        buildFrame(s);
+        expect(s.deadlineIndex).toBe(type === forward ? 2 : 0);
+        expect(s.layout.actions.some(hit => hit.action === `deadline-toggle:${s.deadlineIndex}`)).toBe(true);
+      }
     }
   }
 });
