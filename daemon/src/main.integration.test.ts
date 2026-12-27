@@ -3,12 +3,23 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sta
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { CalendarStore } from "./store";
 
 function start(root: string, ...args: string[]) {
   return Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), ...args], {
     env: { ...process.env, CAL_CONFIG_DIR: root, CAL_DISABLE_FILE_LOG: "0" },
     stdout: "ignore", stderr: "pipe",
   });
+}
+
+async function waitForStart(root: string, child: ReturnType<typeof start>) {
+  const log = join(root, "runtime/cald.log");
+  for (let i = 0; i < 200; i++) {
+    if (child.exitCode !== null) throw new Error(await new Response(child.stderr).text());
+    if (existsSync(log) && readFileSync(log, "utf8").includes(`cald: started pid=${child.pid}\n`)) return;
+    await Bun.sleep(10);
+  }
+  throw new Error("cald did not start");
 }
 
 async function expectBlocked(root: string, ...args: string[]) {
@@ -27,17 +38,12 @@ test.skipIf(process.platform === "win32")("a stalled daemon retains its socket a
   const pid = join(root, "runtime/cald.pid");
   const socket = join(root, "runtime/cald.sock");
   const data = join(root, "data/calendar.json");
-  const log = join(root, "runtime/cald.log");
   const children: ReturnType<typeof start>[] = [];
   const launch = async () => {
     const child = start(root);
     children.push(child);
-    for (let i = 0; i < 200; i++) {
-      if (child.exitCode !== null) throw new Error(await new Response(child.stderr).text());
-      if (existsSync(log) && readFileSync(log, "utf8").includes(`cald: started pid=${child.pid}\n`)) return child;
-      await Bun.sleep(10);
-    }
-    throw new Error("cald did not start");
+    await waitForStart(root, child);
+    return child;
   };
   try {
     const owner = await launch();
@@ -106,3 +112,35 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     }
   },
 );
+
+test.skipIf(process.platform === "win32")("a full disk does not hide a readable calendar when the PID file cannot be written", async () => {
+  const root = mkdtempSync(join(tmpdir(), "cal-full-pid-"));
+  const pid = join(root, "runtime/cald.pid");
+  const preload = join(root, "full.ts");
+  new CalendarStore(join(root, "data/calendar.json"));
+  writeFileSync(preload, `
+    import { mock } from "bun:test";
+    import fs from "node:fs";
+    const write = fs.writeFileSync;
+    mock.module("node:fs", () => ({ ...fs, writeFileSync(path, ...args) {
+      if (path === ${JSON.stringify(pid)}) {
+        write(path, "");
+        throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+      }
+      return write(path, ...args);
+    }}));
+  `);
+  const child = Bun.spawn([process.execPath, "--preload", preload, join(import.meta.dir, "main.ts")], {
+    env: { ...process.env, CAL_CONFIG_DIR: root, CAL_DISABLE_FILE_LOG: "0" },
+    stdout: "ignore", stderr: "pipe",
+  });
+  try {
+    await waitForStart(root, child);
+    expect(existsSync(pid)).toBe(false);
+    await expectBlocked(root);
+  } finally {
+    if (child.exitCode === null) child.kill("SIGKILL");
+    await child.exited;
+    rmSync(root, { recursive: true, force: true });
+  }
+});

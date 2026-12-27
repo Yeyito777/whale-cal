@@ -98,7 +98,16 @@ async function start(): Promise<void> {
   });
   // The previous owner may have died leaving a read-only or linked PID file.
   rmSync(PID, { force: true });
-  writeFileSync(PID, String(process.pid), { flag: "wx", mode: 0o600 });
+  try {
+    writeFileSync(PID, String(process.pid), { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    // The SQLite lock still excludes writers. Keep serving reads when the
+    // filesystem has room for the socket but not a PID file's data block.
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOSPC" && code !== "EDQUOT") throw error;
+    rmSync(PID, { force: true });
+    console.error(`cald: running without ${PID}: ${error}`);
+  }
   let store: CalendarStore;
   try {
     store = new CalendarStore();
