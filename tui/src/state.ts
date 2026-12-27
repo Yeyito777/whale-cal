@@ -1,7 +1,8 @@
+import type { ScopeQuestion } from "./occurrence-scope";
 import type { DeadlineListViewport } from "./deadline-scroll";
 import { deadlineKey, deadlineOccurrences, filterDeadlines, type DeadlineFilter } from "./deadline-list";
-import { addDays, eventIsCompleted, isDateKey, isTimeKey, occurrencesOnDate, todayKey } from "@whale-cal/shared/dates";
-import type { Calendar, CalendarDatabase, CalendarEvent, CalendarItemKind, CalendarView, DateKey, EventDraft, EventOccurrence, EventPatch, RecurrenceRule } from "@whale-cal/shared/types";
+import { addDays, daysBetween, eventIsCompleted, exceptionOccurrences, isDateKey, isTimeKey, nextOccurrenceDate, occurrencesForRange, occurrencesOnDate, scheduledOccurrence, todayKey } from "@whale-cal/shared/dates";
+import type { Calendar, CalendarDatabase, CalendarEvent, CalendarItemKind, CalendarView, DateKey, EventDraft, EventOccurrence, EventPatch, OccurrencePatch, RecurrenceRule } from "@whale-cal/shared/types";
 import { focusCalendar } from "./focus";
 
 export type Focus = "calendar" | "sidebar";
@@ -21,6 +22,10 @@ export interface EditorField { key: EditorFieldKey; label: string; value: string
 export interface EditorState {
   kind: "create" | "edit";
   originalEvent?: CalendarEvent;
+  /** Original scheduled start for a single-date write, even after a move. */
+  occurrenceDate?: DateKey;
+  /** On a series edit, keep the inspected slot selected if it still exists. */
+  inspectedDate?: DateKey;
   fields: EditorField[];
   active: number;
   cursor: number;
@@ -72,7 +77,8 @@ export interface AppState {
   sidebarOpen: boolean;
   prompt: PromptState | null;
   editor: EditorState | null;
-  confirmDelete: CalendarEvent | null;
+  scope: ScopeQuestion | null;
+  confirmDelete: CalendarEvent | EventOccurrence | null;
   dayOpen: boolean;
   detailScroll: number;
   dayTimelineScroll: number | null;
@@ -82,6 +88,8 @@ export interface AppState {
   /** An SSH route switch connecting, then loading its calendar: the progress view replaces the UI. */
   sshConnecting: { phase: "probing" | "loading"; message: string } | null;
   connected: boolean;
+  occurrenceEdits: boolean;
+  undo: { id: string; occurrenceDate: DateKey; restore?: OccurrencePatch; expectedRevision: number } | null;
   cols: number;
   rows: number;
   pendingKeys: string;
@@ -95,9 +103,9 @@ export function emptyDatabase(): CalendarDatabase {
 export function createState(): AppState {
   return {
     database: emptyDatabase(), selectedDate: todayKey(), selectedEventIndex: 0, selectedCalendarIndex: 0, selectedGroupId: null, collapsedGroupIds: [], hiddenCalendarIdsBySource: {},
-    view: "month", deadlineFilter: "pending", deadlineIndex: 0, deadlineScroll: 0, deadlineSelectedKey: null, deadlineMarkedKeys: [], focus: "calendar", mainFocus: "calendar", sidebarOpen: false, prompt: null, editor: null, confirmDelete: null,
+    view: "month", deadlineFilter: "pending", deadlineIndex: 0, deadlineScroll: 0, deadlineSelectedKey: null, deadlineMarkedKeys: [], focus: "calendar", mainFocus: "calendar", sidebarOpen: false, prompt: null, editor: null, scope: null, confirmDelete: null,
     dayOpen: false, detailScroll: 0, dayTimelineScroll: null, helpOpen: false, notice: { text: "Connecting to cald…", kind: "info", at: Date.now() }, remoteAlias: null,
-    sshConnecting: null, connected: false, cols: process.stdout.columns || 100, rows: process.stdout.rows || 30, pendingKeys: "",
+    sshConnecting: null, connected: false, occurrenceEdits: false, undo: null, cols: process.stdout.columns || 100, rows: process.stdout.rows || 30, pendingKeys: "",
     layout: { sidebarWidth: 0, calendarRows: [], monthCells: [], mainLeft: 1, bodyTop: 2, bodyBottom: 20, actions: [], eventRows: [], editorFields: [] },
   };
 }
@@ -118,20 +126,59 @@ export function toggleCalendarVisibility(state: AppState, id: string): boolean {
   const show = hidden.includes(id);
   state.hiddenCalendarIdsBySource[source] = show ? hidden.filter(value => value !== id) : [...hidden, id];
   const occurrences = eventsOnSelectedDate(state);
-  const index = selected ? occurrences.findIndex(item => item.event.id === selected.event.id && item.startDate === selected.startDate) : -1;
+  const index = selected ? occurrences.findIndex(item => item.id === selected.id) : -1;
   state.selectedEventIndex = index >= 0 ? index : Math.max(0, Math.min(state.selectedEventIndex, occurrences.length - 1));
   state.dayTimelineScroll = null;
   state.detailScroll = 0;
   return show;
 }
 
+export function visibleCalendarIds(state: AppState): Set<string> {
+  return new Set(state.database.calendars.filter(calendar => calendarIsVisible(state, calendar.id)).map(calendar => calendar.id));
+}
+
 export function visibleEvents(state: AppState): CalendarEvent[] {
-  const visible = new Set(state.database.calendars.filter(calendar => calendarIsVisible(state, calendar.id)).map(calendar => calendar.id));
+  const visible = visibleCalendarIds(state);
   return state.database.events.filter(event => visible.has(event.calendarId));
 }
 
+// An occurrence can move between calendars independently of its series.
+function filterVisible(state: AppState, items: EventOccurrence[]): EventOccurrence[] {
+  const visible = visibleCalendarIds(state);
+  return items.filter(item => visible.has(item.event.calendarId));
+}
+
+export function visibleOccurrences(state: AppState, from: DateKey, to: DateKey): EventOccurrence[] {
+  return filterVisible(state, occurrencesForRange(state.database.events, from, to));
+}
+
 export function eventsOnSelectedDate(state: AppState): EventOccurrence[] {
-  return occurrencesOnDate(visibleEvents(state), state.selectedDate);
+  return visibleOccurrences(state, state.selectedDate, state.selectedDate);
+}
+
+export function visibleDeadlines(state: AppState): EventOccurrence[] {
+  return filterVisible(state, deadlineOccurrences(state.database.events));
+}
+
+/** One search result per series plus each of its changed dates. */
+export function searchableOccurrences(state: AppState): EventOccurrence[] {
+  const items: EventOccurrence[] = [];
+  for (const event of visibleEvents(state)) {
+    const rule = event.recurrence;
+    if (!rule) {
+      items.push(...occurrencesOnDate([event], event.startDate));
+      continue;
+    }
+    for (let index = 0; index < (rule.count ?? 100_000); index++) {
+      const date = nextOccurrenceDate(event.startDate, rule, index);
+      if (!isDateKey(date) || rule.until && date > rule.until) break;
+      if (event.exceptions?.[date] !== undefined) continue;
+      const occurrence = scheduledOccurrence(event, date);
+      if (occurrence) items.push(occurrence);
+      break;
+    }
+  }
+  return items.concat(filterVisible(state, state.database.events.flatMap(exceptionOccurrences)));
 }
 
 export function selectedOccurrence(state: AppState): EventOccurrence | null {
@@ -235,7 +282,12 @@ export function syncEditorDates(editor: EditorState): void {
   const start = field(editor, "startDate");
   if (!isDateKey(start) || start === editor.lastStartDate) return;
   const end = editor.fields.find(item => item.key === "endDate");
-  if (end && end.value === editor.lastStartDate) end.value = start;
+  if (end && editor.lastStartDate) {
+    const original = editor.originalEvent;
+    const duration = editor.occurrenceDate && original ? daysBetween(original.startDate, original.endDate) : 0;
+    if (end.value === editor.lastStartDate) end.value = start;
+    else if (duration && end.value === addDays(editor.lastStartDate, duration)) end.value = addDays(start, duration);
+  }
   editor.lastStartDate = start;
 }
 
@@ -299,18 +351,41 @@ export function setNotice(state: AppState, text: string, kind: Notice["kind"] = 
   state.notice = { text, kind, at: Date.now() };
 }
 
+/** Keep the patch from just before our acknowledged write, including any
+ * concurrent edits. The new revision guards against undoing a later write. */
+export function rememberOccurrenceChange(state: AppState, previous: CalendarEvent, occurrenceDate: DateKey): void {
+  const restore = previous.exceptions?.[occurrenceDate];
+  if (restore === null) return;
+  state.undo = { id: previous.id, occurrenceDate, restore, expectedRevision: state.database.revision };
+}
+
+export function followOccurrence(state: AppState, event: CalendarEvent, occurrenceDate?: DateKey, date?: DateKey): void {
+  const target = (item: EventOccurrence) => item.event.id === event.id
+    && (!occurrenceDate || (item.occurrenceDate ?? item.startDate) === occurrenceDate);
+  // A moved slot can coincide with its neighbour or span the inspected day.
+  const start = occurrenceDate && scheduledOccurrence(event, occurrenceDate)
+    ? event.exceptions?.[occurrenceDate]?.startDate ?? occurrenceDate : event.startDate;
+  selectDate(state, date && occurrencesOnDate([event], date).some(target) ? date : start);
+  const visible = eventsOnSelectedDate(state);
+  const index = visible.findIndex(target);
+  state.selectedEventIndex = index >= 0 ? index : Math.max(0, visible.findIndex(item => item.event.id === event.id));
+  const item = visible[state.selectedEventIndex];
+  if (state.view === "deadlines" && item?.event.id === event.id) {
+    state.dayOpen = item.event.kind !== "deadline";
+    if (!state.dayOpen) state.deadlineSelectedKey = deadlineKey(item);
+  }
+}
+
 export function settleEditorSave(state: AppState, reqId: string, event: CalendarEvent): void {
   if (state.editor?.saving !== reqId) return;
-  const date = state.editor.saveDate;
-  selectDate(state, date && occurrencesOnDate([event], date).length ? date : event.startDate);
+  const { occurrenceDate, inspectedDate, saveDate } = state.editor;
   state.editor = null;
   focusCalendar(state);
   state.dayOpen = state.view !== "deadlines";
-  if (!state.dayOpen) state.deadlineSelectedKey = `${event.id}@${state.selectedDate}`;
-  state.selectedEventIndex = Math.max(0, eventsOnSelectedDate(state).findIndex(item => item.event.id === event.id));
+  followOccurrence(state, event, occurrenceDate ?? inspectedDate, saveDate);
 }
 
-export function deadlinesInView(state: AppState, all = deadlineOccurrences(visibleEvents(state))): EventOccurrence[] {
+export function deadlinesInView(state: AppState, all = visibleDeadlines(state)): EventOccurrence[] {
   const items = filterDeadlines(all, state.deadlineFilter);
   if (state.deadlineFilter === "all") items.sort((a, b) => Number(eventIsCompleted(a.event, a.startDate)) - Number(eventIsCompleted(b.event, b.startDate)));
   const keys = new Set(items.map(deadlineKey));

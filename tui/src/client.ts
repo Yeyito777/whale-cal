@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { loadFailureMessage } from "@whale-cal/shared/lifecycle";
 import { isWindows, socketPath } from "@whale-cal/shared/paths";
 import type { Command, Event } from "@whale-cal/shared/protocol";
-import type { CalendarPatch, EventDraft, EventPatch } from "@whale-cal/shared/types";
+import type { CalendarPatch, EventDraft, EventPatch, OccurrencePatch } from "@whale-cal/shared/types";
 import { spawnSshProxy, validateSshAlias, type SshConnector, type SshProcess } from "./ssh-transport";
 
 export interface RouteEvent {
@@ -321,9 +321,32 @@ export class DaemonClient {
   }
 
   createEvent(event: EventDraft): string { const reqId = randomUUID(); this.write({ type: "create_event", reqId, event }); return reqId; }
-  updateEvent(id: string, patch: EventPatch): string { const reqId = randomUUID(); this.write({ type: "update_event", reqId, id, patch }); return reqId; }
+  updateEvent(id: string, patch: EventPatch, singleOnly = false): string {
+    const reqId = randomUUID();
+    this.write({ type: "update_event", reqId, id, patch, ...(singleOnly ? { singleOnly } : {}) });
+    return reqId;
+  }
+  updateOccurrence(id: string, occurrenceDate: string, patch: OccurrencePatch): string {
+    const reqId = randomUUID();
+    this.write({ type: "update_occurrence", reqId, id, occurrenceDate, patch });
+    return reqId;
+  }
+  deleteOccurrence(id: string, occurrenceDate: string): string {
+    const reqId = randomUUID();
+    this.write({ type: "delete_occurrence", reqId, id, occurrenceDate });
+    return reqId;
+  }
+  resetOccurrence(id: string, occurrenceDate: string, expectedRevision: number, restore?: OccurrencePatch): string {
+    const reqId = randomUUID();
+    this.write({ type: "reset_occurrence", reqId, id, occurrenceDate, expectedRevision, restore });
+    return reqId;
+  }
   completeEvent(id: string, completed: boolean, occurrenceDate: string): string { const reqId = randomUUID(); this.write({ type: "complete_event", reqId, id, completed, occurrenceDate }); return reqId; }
-  deleteEvent(id: string): string { const reqId = randomUUID(); this.write({ type: "delete_event", reqId, id }); return reqId; }
+  deleteEvent(id: string, singleOnly = false): string {
+    const reqId = randomUUID();
+    this.write({ type: "delete_event", reqId, id, ...(singleOnly ? { singleOnly } : {}) });
+    return reqId;
+  }
   createCalendar(name: string, color?: string): string { const reqId = randomUUID(); this.write({ type: "create_calendar", reqId, name, ...(color ? { color } : {}) }); return reqId; }
   updateCalendar(id: string, patch: Omit<CalendarPatch, "visible">): string { const reqId = randomUUID(); this.write({ type: "update_calendar", reqId, id, patch }); return reqId; }
   createGroup(name: string): string { const reqId = randomUUID(); this.write({ type: "create_group", reqId, name }); return reqId; }

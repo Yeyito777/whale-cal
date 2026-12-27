@@ -1,19 +1,11 @@
-import { addDays, addMonths, addYears, deadlineDueAt, eventIsCompleted } from "@whale-cal/shared/dates";
+import { deadlineDueAt, eventIsCompleted, exceptionOccurrences, nextOccurrenceDate } from "@whale-cal/shared/dates";
 import type { CalendarEvent } from "@whale-cal/shared/types";
-import { visibleEvents, type AppState } from "./state";
+import { visibleCalendarIds, type AppState } from "./state";
 import { theme } from "./theme";
 import { pad, truncate, width } from "./text";
 
 function occurrenceDate(event: CalendarEvent, index: number): string {
-  const rule = event.recurrence;
-  if (!rule) return event.startDate;
-  const n = index * rule.interval;
-  switch (rule.frequency) {
-    case "daily": return addDays(event.startDate, n);
-    case "weekly": return addDays(event.startDate, n * 7);
-    case "monthly": return addMonths(event.startDate, n);
-    case "yearly": return addYears(event.startDate, n);
-  }
+  return event.recurrence ? nextOccurrenceDate(event.startDate, event.recurrence, index) : event.startDate;
 }
 function startsAt(event: CalendarEvent, date: string): number {
   if (event.kind === "deadline") return deadlineDueAt(event, date);
@@ -36,9 +28,19 @@ function occurrenceStartsAt(event: CalendarEvent, index: number): number {
 }
 
 export interface NextEvent { event: CalendarEvent; date: string; timestamp: number }
-function nextItem(events: readonly CalendarEvent[], now: number): NextEvent | null {
+function nextItem(events: readonly CalendarEvent[], now: number, deadline: boolean, visible?: Set<string>): NextEvent | null {
   let next: NextEvent | null = null;
+  const include = (event: CalendarEvent) => (event.kind === "deadline") === deadline && (!visible || visible.has(event.calendarId));
+  const consider = (event: CalendarEvent, date: string, timestamp: number) => {
+    if (!Number.isFinite(timestamp) || timestamp < now) return;
+    if (!next || timestamp < next.timestamp || timestamp === next.timestamp && event.title.localeCompare(next.event.title) < 0) next = { event, date, timestamp };
+  };
   for (const event of events) {
+    // Exceptions have their own times, kind and calendar, in no particular order.
+    for (const item of exceptionOccurrences(event)) {
+      if (include(item.event) && !eventIsCompleted(item.event, item.startDate)) consider(item.event, item.startDate, startsAt(item.event, item.startDate));
+    }
+    if (!include(event)) continue;
     let low = 0, high = event.recurrence ? Math.min(event.recurrence.count ?? 100000, 100000) : 1;
     const count = high;
     // Find the first future occurrence without expanding years of past instances.
@@ -47,24 +49,22 @@ function nextItem(events: readonly CalendarEvent[], now: number): NextEvent | nu
       if (occurrenceStartsAt(event, middle) < now) low = middle + 1;
       else high = middle;
     }
-    const completedDates = new Set(event.completedDates ?? []);
-    while (low < count && (event.recurrence ? completedDates.has(occurrenceDate(event, low)) : eventIsCompleted(event))) low++;
+    const skipped = new Set([...(event.completedDates ?? []), ...Object.keys(event.exceptions ?? {})]);
+    while (low < count && (event.recurrence ? skipped.has(occurrenceDate(event, low)) : eventIsCompleted(event))) low++;
     if (low >= count) continue;
     const date = occurrenceDate(event, low);
     if (event.recurrence?.until && date > event.recurrence.until) continue;
-    const timestamp = occurrenceStartsAt(event, low);
-    if (!Number.isFinite(timestamp) || timestamp < now) continue;
-    if (!next || timestamp < next.timestamp || timestamp === next.timestamp && event.title.localeCompare(next.event.title) < 0) next = { event, date, timestamp };
+    consider(event, date, occurrenceStartsAt(event, low));
   }
   return next;
 }
 
 export function nextEvent(events: readonly CalendarEvent[], now: number): NextEvent | null {
-  return nextItem(events.filter(event => event.kind !== "deadline"), now);
+  return nextItem(events, now, false);
 }
 
 export function nextDeadline(events: readonly CalendarEvent[], now: number): NextEvent | null {
-  return nextItem(events.filter(event => event.kind === "deadline"), now);
+  return nextItem(events, now, true);
 }
 
 export function countdown(milliseconds: number): string {
@@ -75,8 +75,8 @@ export function countdown(milliseconds: number): string {
 export const STATUSLINE_HEIGHT = 2;
 
 export function renderStatusline(state: AppState, now = Date.now()): [string, string] {
-  const events = visibleEvents(state);
-  const next = nextEvent(events, now), due = nextDeadline(events, now);
+  const visible = visibleCalendarIds(state);
+  const next = nextItem(state.database.events, now, false, visible), due = nextItem(state.database.events, now, true, visible);
   const title = (item: NextEvent | null) => !state.connected ? "offline" : !item ? "none"
     : item.event.title + (!item.event.startTime && item.event.kind !== "deadline" ? " · All day" : "");
   const remaining = (item: NextEvent | null) => state.connected && item ? countdown(item.timestamp - now) : "—";

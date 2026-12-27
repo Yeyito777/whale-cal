@@ -4,7 +4,7 @@ import type { AppState, PromptState } from "./state";
 /** The sidebar and main panel are peers; the prompt is an inner main focus. */
 export function isPromptFocused(state: AppState): state is AppState & { prompt: PromptState } {
   return state.focus === "calendar" && state.mainFocus === "prompt" && !!state.prompt
-    && !state.editor && !state.helpOpen && !state.confirmDelete;
+    && !state.editor && !state.helpOpen && !state.scope && !state.confirmDelete;
 }
 
 function leaveInput(state: AppState): void {
@@ -51,7 +51,7 @@ export function cyclePanelFocus(state: AppState): void {
 
 /** Run after modal routing, before prompt/calendar/sidebar-specific bindings. */
 export function handleFocusKey(state: AppState, key: KeyEvent): "handled" | "new" | null {
-  if (state.editor || state.helpOpen || state.confirmDelete) return null;
+  if (state.editor || state.helpOpen || state.scope || state.confirmDelete) return null;
   if (key.type === "ctrl-j" || key.type === "ctrl-k") {
     cyclePanelFocus(state);
     return "handled";

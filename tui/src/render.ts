@@ -1,9 +1,10 @@
 import { renderDeadlines } from "./deadline-view";
 import {
   addDays, endOfWeek, deadlineIsOverdue, eventIsCompleted, formatItemTime, formatLongDate, formatMonthYear, formatShortDate,
-  monthMatrix, occurrencesForRange, startOfWeek, todayKey, weekdayLabels,
+  monthMatrix, startOfWeek, todayKey, weekdayLabels,
 } from "@whale-cal/shared/dates";
 import type { Calendar, DateKey, EventOccurrence } from "@whale-cal/shared/types";
+import { scopeChoices } from "./occurrence-scope";
 import { COMMANDS } from "./commands";
 import { isPromptFocused } from "./focus";
 import { stylePromptText } from "./prompt-style";
@@ -15,7 +16,7 @@ import { completionMenu } from "./completion-menu";
 import { renderStatusline, STATUSLINE_HEIGHT } from "./statusline";
 import { cursorAt, flushFrame, overlayAt } from "./frame";
 import {
-  calendarIsVisible, editorItemKind, eventsOnSelectedDate, selectedCalendar, selectedOccurrence, type AppState, type EditorState, type Notice, visibleEvents,
+  calendarIsVisible, editorItemKind, eventsOnSelectedDate, selectedCalendar, selectedOccurrence, type AppState, type EditorState, type Notice, visibleOccurrences,
 } from "./state";
 import { eventColor, theme } from "./theme";
 import { cursorBar, cursorBlock } from "./terminal";
@@ -86,6 +87,7 @@ function renderToolbar(state: AppState): string {
   };
   if (state.view !== "deadlines" || state.dayOpen) { action("‹", "previous"); action("Today", "today"); action("›", "next"); }
   for (const view of ["month", "week", "agenda", "deadlines"]) action(view[0]!.toUpperCase() + view.slice(1), view, !state.dayOpen && state.view === view);
+  if (state.undo) action("Undo", "undo");
   if (state.dayOpen && state.cols >= 80) action("Day", "day", true);
   action(state.view === "deadlines" && !state.dayOpen ? "+ Deadline" : "+ Event", "new");
   if (state.view === "deadlines" && !state.dayOpen) { action("Edit", "edit"); action("Delete", "delete"); }
@@ -150,7 +152,7 @@ function renderMonth(state: AppState, widthValue: number, height: number, absolu
   const available = height - 1;
   const separators = available >= matrix.length * 2;
   const cellHeight = available - (separators ? matrix.length - 1 : 0);
-  const occurrences = occurrencesForRange(visibleEvents(state), matrix[0]![0]!, matrix.at(-1)![6]!);
+  const occurrences = visibleOccurrences(state, matrix[0]![0]!, matrix.at(-1)![6]!);
   const today = todayKey();
   let row = 1;
   for (let week = 0; week < matrix.length; week++) {
@@ -208,7 +210,7 @@ function renderWeek(state: AppState, widthValue: number, height: number, absolut
     state.layout.monthCells.push({ date: dates[i]!, left, right: left + widths[i]! - 1, top: state.layout.bodyTop + 1, bottom: state.layout.bodyTop + height - 1 });
     left += widths[i]! + 1;
   }
-  const occurrences = occurrencesForRange(visibleEvents(state), first, last);
+  const occurrences = visibleOccurrences(state, first, last);
   const perDay = dates.map(key => occurrences.filter(item => item.startDate <= key && item.endDate >= key));
   for (let row = 2; row < height; row++) {
     rows[row] = dates.map((key, i) => {
@@ -224,9 +226,7 @@ function renderAgenda(state: AppState, widthValue: number, height: number): stri
   const rows = Array.from({ length: height }, () => segment("", widthValue));
   rows[0] = segment(`${theme.bold} Agenda${theme.boldOff}  ${theme.muted}from ${formatLongDate(state.selectedDate)}`, widthValue);
   const end = addDays(state.selectedDate, Math.max(30, height));
-  const occurrences = occurrencesForRange(
-    visibleEvents(state), state.selectedDate, end,
-  );
+  const occurrences = visibleOccurrences(state, state.selectedDate, end);
   const selectedId = eventsOnSelectedDate(state)[state.selectedEventIndex]?.id;
   let row = 1, currentDate = "";
   for (const occurrence of occurrences) {
@@ -329,6 +329,7 @@ function renderDayOverlay(state: AppState, rows: string[]): void {
     if (event.kind === "deadline") add("Due point only · does not reserve time.", theme.muted);
     else if (event.startTime && !event.endTime) add("End time not set; no duration reserved in the free-time calculation.", theme.muted);
     add(`● ${calendar?.name ?? "Unknown calendar"}`, eventColor(calendar?.color ?? "#1d9bf0"));
+    if (selected.occurrenceDate) add(`Original date · ${selected.occurrenceDate}`, theme.muted);
     const concurrent = overlaps.get(state.selectedEventIndex) ?? [];
     if (concurrent.length) {
       details.push(""); add("Overlaps with", theme.accent);
@@ -364,7 +365,8 @@ function renderEditorOverlay(state: AppState, rows: string[], editor: EditorStat
   const left = Math.max(1, Math.floor((state.cols - boxWidth) / 2) + 1);
   const put = (row: number, content: string) => putOverlayRow(rows, row, left, boxWidth, content);
   const itemKind = editorItemKind(editor);
-  put(top, titledOverlayBorder(`${editor.kind === "create" ? "New" : "Edit"} ${itemKind}`, boxWidth));
+  const scope = editor.occurrenceDate ? " · This date" : editor.originalEvent?.recurrence ? " · All dates" : "";
+  put(top, titledOverlayBorder(`${editor.kind === "create" ? "New" : "Edit"} ${itemKind}${scope}`, boxWidth));
   let cursor: { row: number; col: number } | null = null;
   for (let index = fieldStart; index < fieldStart + visibleCount; index++) {
     const item = editor.fields[index]!;
@@ -424,15 +426,45 @@ function renderHelpOverlay(state: AppState, rows: string[]): void {
   put(row, `${theme.borderFocused}└${center(`${theme.muted}Esc or ? to close`, boxWidth - 2)}${theme.borderFocused}┘`);
 }
 
+function renderScopeOverlay(state: AppState, rows: string[]): void {
+  const { action, occurrence, series, active } = state.scope!;
+  const boxWidth = Math.max(4, Math.min(54, state.cols - 4));
+  const left = Math.max(1, Math.floor((state.cols - boxWidth) / 2) + 1);
+  const top = Math.max(0, Math.floor((state.rows - STATUSLINE_HEIGHT - 8) / 2));
+  const put = (row: number, content: string) => putOverlayRow(rows, top + row, left, boxWidth, content);
+  const verb = action === "delete" ? "Delete" : "Edit";
+  const kind = occurrence.event.kind ?? "event";
+  put(0, titledOverlayBorder(`${verb} repeating ${kind}?`, boxWidth));
+  put(1, framedOverlayRow(`${theme.text}${theme.bold}  ${truncate(occurrence.event.title, boxWidth - 6)}`, boxWidth));
+  const when = `${formatLongDate(occurrence.startDate)} · ${formatItemTime(occurrence.event)}`;
+  put(2, framedOverlayRow(`${theme.command}  ${truncate(when, boxWidth - 6)}`, boxWidth));
+  put(3, framedOverlayRow("", boxWidth));
+  for (const [index, label] of scopeChoices.entries()) {
+    const selected = active === index;
+    const marker = selected ? theme.accent + " ▸ " : "   ";
+    const detail = index === 0 && !state.occurrenceEdits ? "Unavailable on this daemon"
+      : index === 0 && occurrence.occurrenceDate && occurrence.occurrenceDate !== occurrence.startDate ? `From ${occurrence.occurrenceDate}`
+      : index === 1 && series.title !== occurrence.event.title ? series.title : "";
+    const text = `${marker}${selected ? theme.bold : ""}${theme.text}${label}${theme.boldOff}`;
+    const extra = detail && boxWidth >= 26 ? `  ${theme.muted}${truncate(detail, boxWidth - width(text) - 6)}` : "";
+    put(4 + index, framedOverlayRow(text + extra, boxWidth, selected ? theme.sidebarSelBg : theme.appBg));
+    state.layout.actions.push({ action: `scope:${index}`, left: left + 1, right: left + boxWidth - 2, row: top + 5 + index });
+  }
+  put(7, `${theme.borderFocused}└${"─".repeat(boxWidth - 2)}┘`);
+}
+
 function renderDeleteOverlay(state: AppState, rows: string[]): void {
-  const event = state.confirmDelete;
-  if (!event) return;
+  const target = state.confirmDelete;
+  if (!target) return;
+  const event = "event" in target ? target.event : target;
+  const detail = "event" in target ? `This date only · ${formatLongDate(target.startDate)}`
+    : event.recurrence ? "This deletes the entire recurring series." : formatLongDate(event.startDate);
   const boxWidth = Math.max(42, Math.min(68, state.cols - 4)), top = Math.floor(state.rows / 2) - 2;
   const left = Math.max(1, Math.floor((state.cols - boxWidth) / 2) + 1);
   const put = (row: number, content: string) => putOverlayRow(rows, row, left, boxWidth, content);
   put(top, titledOverlayBorder("Delete event?", boxWidth));
   put(top + 1, `${theme.error}│${theme.text}${center(truncate(event.title, boxWidth - 6), boxWidth - 2)}${theme.error}│`);
-  put(top + 2, `${theme.error}│${theme.muted}${center(event.recurrence ? "This deletes the entire recurring series." : formatLongDate(event.startDate), boxWidth - 2)}${theme.error}│`);
+  put(top + 2, `${theme.error}│${theme.muted}${center(detail, boxWidth - 2)}${theme.error}│`);
   const buttons = " Delete    Cancel ";
   const buttonLeft = left + 1 + Math.floor((boxWidth - 2 - width(buttons)) / 2);
   put(top + 3, `${theme.error}│${center(`${theme.error} Delete    ${theme.text}Cancel `, boxWidth - 2)}${theme.error}│`);
@@ -467,7 +499,7 @@ function promptRendering(state: AppState): { line: string; cursor: { row: number
 }
 
 function renderCompletion(state: AppState, rows: string[]): void {
-  if (!isPromptFocused(state) || !state.prompt || state.editor || state.helpOpen || state.confirmDelete) return;
+  if (!isPromptFocused(state) || !state.prompt || state.editor || state.helpOpen || state.scope || state.confirmDelete) return;
   refreshCompletion(state.prompt, state);
   const menu = state.prompt.completion;
   if (!menu) return;
@@ -527,11 +559,12 @@ export function buildFrame(state: AppState): { rows: string[]; cursor: string } 
 
   let overlayCursor: { row: number; col: number } | null = null;
   if (state.dayOpen) renderDayOverlay(state, rows);
-  if (state.editor || state.helpOpen || state.confirmDelete) {
+  if (state.editor || state.helpOpen || state.scope || state.confirmDelete) {
     state.layout.actions = [];
     for (let i = bodyTop - 1; i < footerTop - 1; i++) rows[i] = `${theme.muted}${rows[i]!.replace(/\x1b\[[0-9;]*m/g, theme.appBg + theme.muted)}${theme.reset}`;
   }
   if (state.helpOpen) renderHelpOverlay(state, rows);
+  if (state.scope) renderScopeOverlay(state, rows);
   if (state.confirmDelete) renderDeleteOverlay(state, rows);
   if (state.editor) overlayCursor = renderEditorOverlay(state, rows, state.editor);
   renderCompletion(state, rows);

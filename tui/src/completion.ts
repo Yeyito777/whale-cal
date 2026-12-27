@@ -1,7 +1,7 @@
 import { addDays, todayKey } from "@whale-cal/shared/dates";
 import { COMMANDS } from "./commands";
 import { loadSshAliases } from "./ssh-aliases";
-import { calendarIsVisible, visibleEvents, type AppState, type PromptState } from "./state";
+import { calendarIsVisible, searchableOccurrences, type AppState, type PromptState } from "./state";
 
 export interface CompletionItem { label: string; description: string; value: string; cursor: number }
 export interface CompletionState { items: CompletionItem[]; selection: number }
@@ -32,7 +32,7 @@ export function commandCompletions(text: string, cursor: number, state: AppState
       ["/goto ", () => [...new Set([state.selectedDate, todayKey(), addDays(todayKey(), 1)])].map(date => [date, "Jump to date"] as const)],
       ["/new ", () => [["today", "New event today"], ["tomorrow", "New event tomorrow"], ...["mon", "tue", "wed", "thu", "fri", "sat", "sun"].map(day => [day, "New event on this weekday"] as const)]],
       ["/deadline ", () => [["today", "Due today"], ["tomorrow", "Due tomorrow"], ...["mon", "tue", "wed", "thu", "fri", "sat", "sun"].map(day => [day, "Due on this weekday"] as const)]],
-      ["/search ", () => [...new Set(visibleEvents(state).map(e => e.title))].map(title => [title, "Find event"] as const)],
+      ["/search ", () => [...new Set(searchableOccurrences(state).map(item => item.event.title))].map(title => [title, "Find event"] as const)],
     ];
     const provider = providers.find(([prefix]) => before.toLowerCase().startsWith(prefix));
     if (!provider) return [];
