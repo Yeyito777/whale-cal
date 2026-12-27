@@ -98,9 +98,11 @@ export function parseInput(data: Buffer | string): InputEvent[] {
 
 /** Holds terminal chunks until a bracketed paste is complete. */
 export class InputBuffer {
+  private readonly decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   private buffer = "";
   feed(chunk: Buffer): string | null {
-    this.buffer += chunk.toString("utf8");
+    this.buffer += this.decoder.decode(chunk, { stream: true });
+    if (!this.buffer) return null;
     const start = this.buffer.indexOf(pasteStart);
     if (start !== -1 && this.buffer.indexOf(pasteEnd, start) === -1) return null;
     const value = this.buffer;

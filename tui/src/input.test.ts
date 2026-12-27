@@ -25,4 +25,15 @@ describe("terminal input", () => {
     expect(buffer.feed(Buffer.from("\x1b[200~one"))).toBeNull();
     expect(buffer.feed(Buffer.from("two\x1b[201~"))).toBe("\x1b[200~onetwo\x1b[201~");
   });
+
+  test("a UTF-8 character crossing terminal reads survives typing and pasting", () => {
+    const bytes = Buffer.from("📚");
+    for (let cut = 1; cut < bytes.length; cut++) {
+      const input = new InputBuffer();
+      expect(input.feed(bytes.subarray(0, cut))).toBeNull();
+      expect(input.feed(bytes.subarray(cut))).toBe("📚");
+      expect(input.feed(Buffer.concat([Buffer.from("\x1b[200~résumé "), bytes.subarray(0, cut)]))).toBeNull();
+      expect(input.feed(Buffer.concat([bytes.subarray(cut), Buffer.from("\x1b[201~")]))).toBe("\x1b[200~résumé 📚\x1b[201~");
+    }
+  });
 });
