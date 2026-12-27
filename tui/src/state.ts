@@ -49,7 +49,7 @@ export interface LayoutState {
   bodyTop: number;
   bodyBottom: number;
   actions: ActionHit[];
-  eventRows: Array<{ index: number; left: number; right: number; row: number; date?: DateKey; eventId?: string }>;
+  eventRows: Array<{ index: number; left: number; right: number; row: number; date?: DateKey; occurrenceId?: string }>;
   editorFields: Array<{ index: number; left: number; right: number; row: number }>;
 }
 

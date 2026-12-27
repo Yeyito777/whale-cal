@@ -200,3 +200,12 @@ test("a modal owns mouse actions even when it overlaps deadline controls", () =>
   buildFrame(state);
   expect(state.layout.actions.map(hit => hit.action)).toEqual(["confirm-delete", "cancel-delete"]);
 });
+
+test("agenda rows distinguish each start of an overlapping series", () => {
+  const state = fixture(90, 24);
+  state.view = "agenda";
+  state.database.events = [{ ...state.database.events[0]!, endDate: addDays(state.selectedDate, 2),
+    recurrence: { frequency: "daily", interval: 1, count: 3 } }];
+  buildFrame(state);
+  expect(state.layout.eventRows.map(hit => hit.occurrenceId)).toEqual(["event-0", "event-0@2026-09-16", "event-0@2026-09-17"]);
+});

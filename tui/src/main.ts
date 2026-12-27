@@ -767,7 +767,7 @@ function handleMouse(event: MouseEvent): void {
   const eventHit = state.layout.eventRows.find(hit => hit.row === event.row && event.col >= hit.left && event.col <= hit.right);
   if (eventHit?.date) {
     selectDate(state, eventHit.date);
-    state.selectedEventIndex = Math.max(0, eventsOnSelectedDate(state).findIndex(item => item.event.id === eventHit.eventId));
+    state.selectedEventIndex = Math.max(0, eventsOnSelectedDate(state).findIndex(item => item.id === eventHit.occurrenceId));
     state.dayOpen = true; scheduleRender(); return;
   }
   const cell = state.layout.monthCells.find(hit => event.row >= hit.top && event.row <= hit.bottom && event.col >= hit.left && event.col <= hit.right);

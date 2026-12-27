@@ -196,8 +196,9 @@ function renderWeek(state: AppState, widthValue: number, height: number, absolut
   if (height < 2) return rows;
   const widths = columnWidths(widthValue), today = todayKey();
   const dates = Array.from({ length: 7 }, (_, i) => addDays(first, i));
+  const labels = weekdayLabels(1);
   rows[1] = dates.map((key, i) => {
-    const title = `${weekdayLabels(1)[i]} ${Number(key.slice(8))}`;
+    const title = `${labels[i]} ${Number(key.slice(8))}`;
     if (key === today) return todayHeader(width(title + " Today") <= widths[i]! ? title + " Today" : title, widths[i]!);
     return selectedCellContent(`${theme.text}${center(title, widths[i]!)}`, widths[i]!, key === state.selectedDate);
   }).join(`${theme.appBg}${theme.borderUnfocused}│${theme.reset}`);
@@ -207,9 +208,8 @@ function renderWeek(state: AppState, widthValue: number, height: number, absolut
     state.layout.monthCells.push({ date: dates[i]!, left, right: left + widths[i]! - 1, top: state.layout.bodyTop + 1, bottom: state.layout.bodyTop + height - 1 });
     left += widths[i]! + 1;
   }
-  const perDay = dates.map(key => occurrencesForRange(
-    visibleEvents(state), key, key,
-  ));
+  const occurrences = occurrencesForRange(visibleEvents(state), first, last);
+  const perDay = dates.map(key => occurrences.filter(item => item.startDate <= key && item.endDate >= key));
   for (let row = 2; row < height; row++) {
     rows[row] = dates.map((key, i) => {
       const occurrence = perDay[i]![row - 2];
@@ -227,6 +227,7 @@ function renderAgenda(state: AppState, widthValue: number, height: number): stri
   const occurrences = occurrencesForRange(
     visibleEvents(state), state.selectedDate, end,
   );
+  const selectedId = eventsOnSelectedDate(state)[state.selectedEventIndex]?.id;
   let row = 1, currentDate = "";
   for (const occurrence of occurrences) {
     if (row >= height) break;
@@ -236,11 +237,10 @@ function renderAgenda(state: AppState, widthValue: number, height: number): stri
       rows[row++] = segment(`${badge}${currentDate === state.selectedDate ? theme.accent : theme.text}${theme.bold}${formatLongDate(currentDate)}${theme.boldOff}`, widthValue);
       if (row >= height) break;
     }
-    const isSelected = occurrence.startDate <= state.selectedDate && occurrence.endDate >= state.selectedDate
-      && eventsOnSelectedDate(state)[state.selectedEventIndex]?.id === occurrence.id;
+    const isSelected = occurrence.id === selectedId;
     const time = formatItemTime(occurrence.event).padEnd(13);
     const calendar = calendarFor(state, occurrence.event.calendarId);
-    state.layout.eventRows.push({ index: 0, date: occurrence.startDate, eventId: occurrence.event.id, row: state.layout.bodyTop + row, left: state.layout.mainLeft, right: state.cols });
+    state.layout.eventRows.push({ index: 0, date: occurrence.startDate, occurrenceId: occurrence.id, row: state.layout.bodyTop + row, left: state.layout.mainLeft, right: state.cols });
     const done = eventIsCompleted(occurrence.event, occurrence.startDate);
     const label = truncate(occurrence.event.title, Math.max(0, widthValue - width(`   ${time} ● `)));
     const overdue = deadlineIsOverdue(occurrence.event, occurrence.startDate);
