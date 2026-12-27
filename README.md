@@ -85,6 +85,7 @@ current GUI launchd domain when available and starts automatically at login.
 | `e` | edit selected event, or create on an empty day |
 | `;` | mark the selected event done / unfinished |
 | `d` | delete selected event (with confirmation) |
+| `u` | undo the last single-date edit or removal |
 | `J` / `K` | next / previous event on the selected day |
 | `v` | cycle month, week, agenda, and deadlines views |
 | `gj` | open the deadline checklist |
@@ -431,6 +432,68 @@ patch. Deadlines store their due point in `startDate`/`startTime`, require
 `endDate` to equal `startDate`, and have no `endTime`. `cal schema` describes both
 types. The next-item status block says **Next Due / Due in** for a deadline.
 
+### Change one date of a repeating event or deadline
+
+Select a recurring item and choose Edit or Delete. **This date** opens the
+selected occurrence, including any earlier changes to it. **All dates** targets
+the series, starting at its original first date. One-off items skip this question.
+Use `u` in the calendar or `/undo` to reverse the most recent single-date change
+in this session. A later calendar write or connection switch clears that undo.
+
+For example, move a weekly class from September 14 onto September 21 and
+change its room. Both classes on September 21 keep independent IDs, completion
+and busy times. Use the series ID and the **original** September 14 date for
+every subsequent action on the moved class.
+
+```sh
+cal event edit EVENT_ID --date 2026-09-14 --move-to 2026-09-21 --location "Room 5"
+cal events --from 2026-09-21 --to 2026-09-21 --json
+cal event complete EVENT_ID --date 2026-09-14
+cal event delete EVENT_ID --date 2026-09-14 --yes
+cal event reset EVENT_ID --date 2026-09-14 --yes
+```
+
+`reset` restores the series schedule and fields for that date, including a
+removed date. Its previous completion still applies. `cal event get EVENT_ID`
+lists modified and removed dates. **`event update` always targets the series**,
+including when `--date` changes its start. **`event delete` without `--date`
+deletes the entire series.**
+
+A move preserves the number of local calendar days unless you supply
+`--end-date`. Times stay on the local wall clock across daylight saving changes.
+Repeat counts and inclusive end dates apply to the original slots. A skipped
+date counts toward the limit, and a moved date may land before the series or
+past its end. A series edit changes inherited fields and keeps custom values.
+If it would orphan a changed or removed date, or make it invalid, the daemon
+rejects the edit. Reset the affected date first if you want to discard its change.
+
+#### Protocol and older versions
+
+A new daemon advertises `occurrenceEdits: true` on `bootstrap`. Use
+`update_occurrence`, `delete_occurrence` or `reset_occurrence` with `id`,
+`reqId` and `occurrenceDate`. Updates also take a partial `patch`, excluding
+`recurrence`. Each broadcasts one `event_updated` containing the series.
+For undo, reset accepts a prior `restore` patch and an `expectedRevision` guard.
+Old daemons reject these commands without changing the series.
+When a form targets a one-off item, send `singleOnly: true` on `update_event`
+or `delete_event` to reject the write if another client made it recurring.
+
+In `list_events`, use `event.id` and `occurrenceDate` (or `startDate` if absent)
+for edits and completion. The occurrence ID stays tied to the original slot.
+The list gives effective fields and dates. Full series in `bootstrap` and
+`get_event` include an optional `exceptions` map keyed by original date.
+A null entry skips a date. A null field inside a patch clears that field.
+
+Calendar files remain version 1, with no migration on open. Changes are stored
+under `occurrenceExceptions` by series ID in the same atomic save and backup
+as the calendar. Version `745d5c6` shows the original series, including skipped
+dates, with completion at the original dates. It preserves the extension even
+when renaming a series. Reopen with the new daemon to see the changes again.
+Avoid changing repeat rules, removing calendars or deleting series while
+downgraded. The older daemon cannot check references from individual dates.
+Older clients that expand snapshots themselves likewise show the original
+schedule. Upgrade those clients to use the changed dates.
+
 ### Completed events
 
 Press `;` on a selected event, click **Done / Reopen** in the day toolbar, or
@@ -445,8 +508,8 @@ block their own time, and recurring completion affects only that occurrence.
 Completion is saved by the daemon and synced to all connected clients.
 
 For recurring events, only the selected occurrence is marked done, never the
-whole series. The CLI uses the base event ID and requires its occurrence start
-date (also for multi-day occurrences):
+whole series. The CLI uses the base event ID and requires the original scheduled
+start date, including for moved or multi-day occurrences.
 
 ```sh
 cal event complete EVENT_ID --json
