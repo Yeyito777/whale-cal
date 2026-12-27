@@ -266,9 +266,18 @@ export class CalendarStore {
     });
   }
 
-  updateEvent(id: string, patch: EventPatch): CalendarEvent {
+  private editableEventIndex(id: string, singleOnly = false): number {
     const index = this.db.events.findIndex(item => item.id === id);
     if (index === -1) throw new Error("Event not found.");
+    if (typeof singleOnly !== "boolean") throw new Error("singleOnly must be a boolean.");
+    if (singleOnly && this.db.events[index]!.recurrence) {
+      throw new Error("This item now repeats. Select it again to choose which dates to change.");
+    }
+    return index;
+  }
+
+  updateEvent(id: string, patch: EventPatch, singleOnly?: boolean): CalendarEvent {
+    const index = this.editableEventIndex(id, singleOnly);
     const old = this.db.events[index]!;
     const normalized = this.patchedDraft(old, patch);
     const completion = normalized.recurrence
@@ -343,9 +352,8 @@ export class CalendarStore {
     return structuredClone(event);
   }
 
-  deleteEvent(id: string): void {
-    const index = this.db.events.findIndex(item => item.id === id);
-    if (index === -1) throw new Error("Event not found.");
+  deleteEvent(id: string, singleOnly?: boolean): void {
+    const index = this.editableEventIndex(id, singleOnly);
     this.db.events.splice(index, 1);
     this.commit();
   }

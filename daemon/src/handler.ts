@@ -120,7 +120,7 @@ export function createHandler(server: DaemonServer, store: CalendarStore, lifecy
         }
         case "update_event": {
           if ("occurrenceDate" in command) throw new Error("Use update_occurrence to change one date.");
-          const updated = store.updateEvent(command.id, command.patch);
+          const updated = store.updateEvent(command.id, command.patch, command.singleOnly);
           event = { type: "event_updated", reqId: command.reqId, event: updated, revision: store.revision };
           break;
         }
@@ -131,7 +131,7 @@ export function createHandler(server: DaemonServer, store: CalendarStore, lifecy
         }
         case "delete_event":
           if ("occurrenceDate" in command) throw new Error("Use delete_occurrence to remove one date.");
-          store.deleteEvent(command.id);
+          store.deleteEvent(command.id, command.singleOnly);
           event = { type: "event_deleted", reqId: command.reqId, id: command.id, revision: store.revision };
           break;
         case "create_calendar": {

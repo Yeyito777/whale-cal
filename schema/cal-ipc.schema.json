@@ -214,12 +214,12 @@
         {
           "type": "object", "additionalProperties": false,
           "required": ["type", "reqId", "id", "patch"],
-          "properties": { "type": { "const": "update_event" }, "reqId": { "$ref": "#/$defs/requestId" }, "id": { "type": "string" }, "patch": { "$ref": "#/$defs/eventPatch" } }
+          "properties": { "type": { "const": "update_event" }, "reqId": { "$ref": "#/$defs/requestId" }, "id": { "type": "string" }, "singleOnly": { "type": "boolean", "description": "Reject if the item is now recurring. Guards a one-off editor or deletion confirmation." }, "patch": { "$ref": "#/$defs/eventPatch" } }
         },
         {
           "type": "object", "additionalProperties": false,
           "required": ["type", "reqId", "id"],
-          "properties": { "type": { "const": "delete_event" }, "reqId": { "$ref": "#/$defs/requestId" }, "id": { "type": "string" } }
+          "properties": { "type": { "const": "delete_event" }, "reqId": { "$ref": "#/$defs/requestId" }, "id": { "type": "string" }, "singleOnly": { "type": "boolean", "description": "Reject if the item is now recurring. Guards a one-off editor or deletion confirmation." } }
         },
         {
           "type": "object", "additionalProperties": false,

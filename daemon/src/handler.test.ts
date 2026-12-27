@@ -100,3 +100,26 @@ test("one-date commands broadcast series updates and query the changed calendar 
   expect(sent.map(item => item.type)).toEqual(["error", "error"]);
   expect(store.snapshot()).toEqual(before);
 });
+
+test("a pending one-off edit or deletion cannot silently affect a newly recurring series", () => {
+  root = mkdtempSync(join(tmpdir(), "whale-cal-changed-"));
+  const store = new CalendarStore(join(root, "calendar.json"));
+  const { id } = store.createEvent({ title: "Class", startDate: "2026-03-01" });
+  const sent: Event[] = [], broadcast: Event[] = [];
+  const server = {
+    send: (_client: ClientConnection, event: Event) => sent.push(event),
+    broadcast: (event: Event) => broadcast.push(event),
+  } as unknown as DaemonServer;
+  const handle = createHandler(server, store);
+  const client = {} as ClientConnection;
+  const one = { id, singleOnly: true };
+  handle(client, { ...one, type: "update_event", reqId: "convert", patch: { recurrence: { frequency: "weekly", interval: 1 } } });
+  expect(broadcast[0]).toMatchObject({ type: "event_updated", reqId: "convert" });
+  const before = store.snapshot();
+  handle(client, { ...one, type: "update_event", reqId: "edit", patch: { title: "Accidental rename" } });
+  handle(client, { ...one, type: "delete_event", reqId: "delete" });
+  expect(sent.map(item => item.type)).toEqual(["error", "error"]);
+  expect(store.snapshot()).toEqual(before);
+  handle(client, { type: "delete_event", id, reqId: "all" });
+  expect(store.snapshot().events).toEqual([]);
+});

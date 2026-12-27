@@ -21,14 +21,14 @@ export type Command =
     }
   | { type: "get_event"; reqId: string; id: string }
   | { type: "create_event"; reqId: string; event: EventDraft }
-  | { type: "update_event"; reqId: string; id: string; patch: EventPatch }
+  | { type: "update_event"; reqId: string; id: string; patch: EventPatch; singleOnly?: boolean }
   // New command names are essential: older daemons ignore extra fields on
   // update_event and delete_event and would change the entire series.
   | { type: "update_occurrence"; reqId: string; id: string; occurrenceDate: string; patch: OccurrencePatch }
   | { type: "delete_occurrence"; reqId: string; id: string; occurrenceDate: string }
   | { type: "reset_occurrence"; reqId: string; id: string; occurrenceDate: string; restore?: OccurrencePatch; expectedRevision?: number }
   | { type: "complete_event"; reqId: string; id: string; completed: boolean; occurrenceDate?: string }
-  | { type: "delete_event"; reqId: string; id: string }
+  | { type: "delete_event"; reqId: string; id: string; singleOnly?: boolean }
   | { type: "create_calendar"; reqId: string; name: string; color?: string; groupId?: string }
   | { type: "update_calendar"; reqId: string; id: string; patch: CalendarPatch }
   | { type: "delete_calendar"; reqId: string; id: string };
