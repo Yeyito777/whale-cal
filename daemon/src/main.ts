@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { connect } from "node:net";
-import { appendFileSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { pidPath, runtimeDir, socketPath, isWindows } from "@whale-cal/shared/paths";
 import { DAEMON_RESTART_EXIT_CODE, loadFailureMessage, loadFailurePath } from "@whale-cal/shared/lifecycle";
 import { DaemonServer } from "./server";
@@ -49,13 +49,19 @@ function probe(mode: "status" | "startup"): Promise<boolean> {
 // transaction provides a process lock which the OS releases even after SIGKILL.
 // Only the lock lives here. Calendar data stays in its existing JSON file.
 function acquireLock(): Database {
-  const lock = new Database(`${PID}.lock`);
+  const path = `${PID}.lock`;
+  const lock = new Database(path);
   try {
-    lock.run("BEGIN IMMEDIATE");
+    // SQLite can silently open a read-only file and grant multiple callers
+    // BEGIN IMMEDIATE. Require a real write in this never-committed transaction.
+    // Keep its rollback journal in memory so taking the lock needs no disk space.
+    lock.exec("PRAGMA journal_mode = MEMORY; BEGIN IMMEDIATE; PRAGMA user_version = 1");
     return lock;
   } catch (error) {
     lock.close();
-    if ((error as NodeJS.ErrnoException).code === "SQLITE_BUSY") throw new Error("cald is already running");
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "SQLITE_BUSY") throw new Error("cald is already running");
+    if (code === "SQLITE_READONLY") throw new Error(`Cannot write calendar lock at ${path}`);
     throw error;
   }
 }
@@ -90,7 +96,9 @@ async function start(): Promise<void> {
     try { unlinkSync(PID); } catch { /* best effort */ }
     lock.close();
   });
-  writeFileSync(PID, String(process.pid), { mode: 0o600 });
+  // The previous owner may have died leaving a read-only or linked PID file.
+  rmSync(PID, { force: true });
+  writeFileSync(PID, String(process.pid), { flag: "wx", mode: 0o600 });
   let store: CalendarStore;
   try {
     store = new CalendarStore();

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -51,7 +51,11 @@ test.skipIf(process.platform === "win32")("a stalled daemon retains its socket a
 
     owner.kill("SIGKILL");
     await owner.exited;
+    const stale = join(root, "stale-pid");
+    linkSync(pid, stale);
     const replacement = await launch();
+    expect(readFileSync(stale, "utf8")).toBe(String(owner.pid));
+    expect(readFileSync(pid, "utf8")).toBe(String(replacement.pid));
     expect(readFileSync(data, "utf8")).toBe(originalData);
     replacement.kill("SIGTERM");
     expect(await replacement.exited).toBe(0);
@@ -83,3 +87,22 @@ test.skipIf(process.platform === "win32")("upgrade never replaces a listening so
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "a read-only SQLite lock cannot silently admit multiple writers", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cal-readonly-lock-"));
+    mkdirSync(join(root, "runtime"));
+    const lock = join(root, "runtime/cald.pid.lock");
+    writeFileSync(lock, "", { mode: 0o400 });
+    const child = start(root);
+    try {
+      expect(await Promise.race([child.exited, Bun.sleep(2000).then(() => "timeout")])).toBe(1);
+      expect(await new Response(child.stderr).text()).toContain(lock);
+      expect(existsSync(join(root, "data/calendar.json"))).toBe(false);
+    } finally {
+      if (child.exitCode === null) child.kill("SIGKILL");
+      await child.exited;
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
