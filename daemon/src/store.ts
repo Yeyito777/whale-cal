@@ -124,6 +124,10 @@ export class CalendarStore {
     if (draft.startTime && draft.endTime && draft.startDate === endDate && draft.endTime <= draft.startTime) {
       throw new Error("End time must be after the start time.");
     }
+    const recurrence = cleanRecurrence(draft.recurrence);
+    if (recurrence?.until && recurrence.until < draft.startDate) {
+      throw new Error("Repeat-until date cannot be before the start date.");
+    }
     return {
       kind,
       calendarId,
@@ -134,7 +138,7 @@ export class CalendarStore {
       ...(draft.endTime ? { endTime: draft.endTime } : {}),
       ...(cleanText(draft.location, "Location", 500) ? { location: cleanText(draft.location, "Location", 500) } : {}),
       ...(cleanText(draft.notes, "Notes", 10_000) ? { notes: cleanText(draft.notes, "Notes", 10_000) } : {}),
-      ...(cleanRecurrence(draft.recurrence) ? { recurrence: cleanRecurrence(draft.recurrence) } : {}),
+      ...(recurrence ? { recurrence } : {}),
     };
   }
 
@@ -150,12 +154,14 @@ export class CalendarStore {
     const index = this.db.events.findIndex(item => item.id === id);
     if (index === -1) throw new Error("Event not found.");
     const old = this.db.events[index]!;
+    const startDate = patch.startDate ?? old.startDate;
+    const singleDay = old.endDate === old.startDate || patch.kind === "deadline";
     const normalized = this.normalizeDraft({
       kind: patch.kind === undefined ? old.kind : patch.kind,
       calendarId: patch.calendarId ?? old.calendarId,
       title: patch.title ?? old.title,
-      startDate: patch.startDate ?? old.startDate,
-      endDate: patch.endDate ?? ((patch.kind ?? old.kind) === "deadline" ? patch.startDate ?? old.startDate : old.endDate),
+      startDate,
+      endDate: patch.endDate ?? (singleDay ? startDate : old.endDate),
       startTime: "startTime" in patch ? patch.startTime ?? undefined : old.startTime,
       endTime: "endTime" in patch ? patch.endTime ?? undefined : patch.kind === "deadline" ? undefined : old.endTime,
       location: "location" in patch ? patch.location ?? undefined : old.location,

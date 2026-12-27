@@ -109,6 +109,24 @@ describe("CalendarStore", () => {
     expect(JSON.parse(readFileSync(instance.path, "utf8")).revision).toBe(1);
   });
 
+  test("moving a single-day event keeps it one day unless given an explicit end", () => {
+    const instance = store().store;
+    const event = instance.createEvent({ title: "Class", startDate: "2027-01-12", startTime: "10:00", endTime: "11:00" });
+    expect(instance.updateEvent(event.id, { startDate: "2027-01-10" }).endDate).toBe("2027-01-10");
+    expect(instance.updateEvent(event.id, { startDate: "2027-01-14" }).endDate).toBe("2027-01-14");
+    expect(instance.updateEvent(event.id, { startDate: "2027-01-15", endDate: "2027-01-17" }).endDate).toBe("2027-01-17");
+    expect(instance.updateEvent(event.id, { startDate: "2027-01-16" }).endDate).toBe("2027-01-17");
+  });
+
+  test("a recurrence limit can include the first day but cannot hide the entire series", () => {
+    const instance = store().store;
+    const recurrence = { frequency: "weekly" as const, interval: 1, until: "2027-01-12" };
+    expect(() => instance.createEvent({ title: "Class", startDate: "2027-01-13", recurrence })).toThrow("before");
+    const event = instance.createEvent({ title: "Class", startDate: recurrence.until, recurrence });
+    expect(() => instance.updateEvent(event.id, { startDate: "2027-01-13", endDate: "2027-01-13" })).toThrow("before");
+    expect(instance.revision).toBe(1);
+  });
+
   test("validates temporal ordering", () => {
     const instance = store();
     expect(() => instance.store.createEvent({ title: "Bad", startDate: "2026-09-02", startTime: "11:00", endTime: "10:00" })).toThrow("after");
