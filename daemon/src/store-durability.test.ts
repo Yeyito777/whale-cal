@@ -1,16 +1,23 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CalendarStore } from "./store";
 
-let root: string, path: string;
+let root: string, path: string, oldLog: string | undefined;
 
 beforeEach(() => {
+  oldLog = process.env.CAL_DISABLE_FILE_LOG;
+  process.env.CAL_DISABLE_FILE_LOG = "1";
   root = mkdtempSync(join(tmpdir(), "cal-storage-"));
   path = join(root, "calendar.json");
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  if (oldLog === undefined) delete process.env.CAL_DISABLE_FILE_LOG;
+  else process.env.CAL_DISABLE_FILE_LOG = oldLog;
+  rmSync(root, { recursive: true, force: true });
+});
 
 test("a failed replacement rolls back mutations and revisions even if the file is unavailable", () => {
   const store = new CalendarStore(path);
@@ -30,6 +37,7 @@ test("a failed replacement rolls back mutations and revisions even if the file i
   ]) {
     expect(change).toThrow();
     expect(store.snapshot()).toEqual(before);
+    expect(JSON.parse(readFileSync(path + ".bak", "utf8"))).toEqual(before);
     expect(readdirSync(root).filter(name => name.endsWith(".tmp"))).toEqual([]);
   }
 
@@ -71,7 +79,7 @@ test("damaged or unsupported data stays untouched across repeated startups", () 
     for (let attempt = 0; attempt < 2; attempt++) {
       expect(() => new CalendarStore(path)).toThrow("calendar.json");
       expect(readFileSync(path, "utf8")).toBe(contents);
-      expect(readdirSync(root)).toEqual(["calendar.json"]);
+      expect(readdirSync(root).sort()).toEqual(["calendar.json", "calendar.json.bak"]);
     }
   }
 });
@@ -94,4 +102,120 @@ test("version 1 events predating kinds, groups and completion still open", () =>
   const legacy = { ...store.snapshot(), events: [event] };
   writeFileSync(path, JSON.stringify(legacy));
   expect(new CalendarStore(path).snapshot()).toEqual(legacy);
+});
+
+test("every save keeps an independent private copy of the latest committed bytes", () => {
+  const store = new CalendarStore(path);
+  const backup = path + ".bak";
+  const check = () => {
+    expect(readFileSync(backup)).toEqual(readFileSync(path));
+    if (process.platform !== "win32") {
+      expect(statSync(backup).mode & 0o777).toBe(0o600);
+      expect(statSync(backup).ino).not.toBe(statSync(path).ino);
+    }
+  };
+  check();
+  const event = store.createEvent({ title: "Lab", startDate: "2026-09-01" });
+  check();
+  store.completeEvent(event.id, true);
+  check();
+  const saved = readFileSync(backup);
+  writeFileSync(path, "truncated");
+  expect(readFileSync(backup)).toEqual(saved);
+});
+
+test("backup staging failures abort the edit without changing disk or memory", () => {
+  const store = new CalendarStore(path);
+  const backup = path + ".bak";
+  const before = store.snapshot();
+  rmSync(backup, { force: true });
+  mkdirSync(backup);
+  expect(() => store.createGroup("Never saved")).toThrow(".bak");
+  expect(store.snapshot()).toEqual(before);
+  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(before);
+  expect(readdirSync(root).sort()).toEqual(["calendar.json", "calendar.json.bak"]);
+  rmSync(backup, { recursive: true });
+  store.createGroup("Retry");
+  expect(readFileSync(backup)).toEqual(readFileSync(path));
+});
+
+test("a missing main with any backup requires explicit recovery", () => {
+  for (const contents of ["bad", '{"version":2}']) {
+    writeFileSync(path + ".bak", contents);
+    expect(() => new CalendarStore(path)).toThrow("restore");
+    expect(readdirSync(root)).toEqual(["calendar.json.bak"]);
+    expect(readFileSync(path + ".bak", "utf8")).toBe(contents);
+  }
+});
+
+test("valid startup seeds legacy stores and catches up an interrupted backup without rewriting current files", () => {
+  const store = new CalendarStore(path);
+  const backup = path + ".bak";
+  const old = readFileSync(path);
+  store.createGroup("School");
+  const current = readFileSync(path);
+  rmSync(backup, { force: true });
+  new CalendarStore(path);
+  expect(readFileSync(backup)).toEqual(current);
+  for (const stale of [old, Buffer.from("bad")]) {
+    writeFileSync(backup, stale);
+    new CalendarStore(path);
+    expect(readFileSync(backup)).toEqual(current);
+  }
+  const id = statSync(backup).ino;
+  new CalendarStore(path);
+  expect(statSync(backup).ino).toBe(id);
+  expect(readFileSync(path)).toEqual(current);
+});
+
+test("startup and subsequent edits never discard a newer backup", () => {
+  const store = new CalendarStore(path);
+  const main = readFileSync(path);
+  store.createGroup("Newer");
+  const backup = path + ".bak";
+  for (const newer of [readFileSync(path), Buffer.from('{"version":2}')]) {
+    writeFileSync(backup, newer);
+    writeFileSync(path, main);
+    const reopened = new CalendarStore(path);
+    expect(reopened.snapshot().revision).toBe(0);
+    expect(() => reopened.createGroup("Other")).toThrow(".bak");
+    expect(readFileSync(backup)).toEqual(newer);
+    expect(readFileSync(path)).toEqual(main);
+  }
+});
+
+test("failure publishing a backup after main commit preserves the edit and previous backup", () => {
+  const store = new CalendarStore(path);
+  const backup = path + ".bak";
+  const original = readFileSync(backup);
+  const renameSyncOriginal = fs.renameSync;
+  const rename = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+    if (to === backup) throw new Error("injected backup rename failure");
+    renameSyncOriginal(from, to);
+  });
+  const warn = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    store.createGroup("Lab");
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("injected backup rename failure"));
+    expect(store.revision).toBe(1);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(store.snapshot());
+    expect(readFileSync(backup)).toEqual(original);
+    expect(readdirSync(root).sort()).toEqual(["calendar.json", "calendar.json.bak"]);
+  } finally {
+    rename.mockRestore();
+    warn.mockRestore();
+  }
+  expect(new CalendarStore(path).snapshot()).toEqual(store.snapshot());
+  expect(readFileSync(backup)).toEqual(readFileSync(path));
+});
+
+test.skipIf(process.platform === "win32")("startup splits a preexisting hard link so truncation cannot destroy both files", () => {
+  new CalendarStore(path);
+  const backup = path + ".bak";
+  rmSync(backup);
+  fs.linkSync(path, backup);
+  const saved = readFileSync(path);
+  new CalendarStore(path);
+  writeFileSync(path, "");
+  expect(readFileSync(backup)).toEqual(saved);
 });

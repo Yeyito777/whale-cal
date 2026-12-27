@@ -1,10 +1,8 @@
-import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { eventIsCompleted, isDateKey, isTimeKey, occurrencesOnDate } from "@whale-cal/shared/dates";
 import type { Calendar, CalendarGroup, CalendarPatch, CalendarDatabase, CalendarEvent, EventDraft, EventPatch, RecurrenceRule } from "@whale-cal/shared/types";
 import { databasePath } from "@whale-cal/shared/paths";
-import { log } from "./log";
+import { databaseFileInfo, readDatabaseFile, replaceFile, saveDatabase, warnStorage } from "./database-files";
 import { CALENDAR_COLORS, nextCalendarColor } from "./calendar-colors";
 
 function nowIso(): string { return new Date().toISOString(); }
@@ -86,59 +84,103 @@ function looksLikeDatabase(value: unknown): value is CalendarDatabase {
     (event.recurrence === undefined || (Number.isInteger(event.recurrence?.interval) && !!cleanRecurrence(event.recurrence))));
 }
 
+class DamagedDatabase extends Error {}
+
+function parseDatabase(path: string, bytes: Buffer): { contents: string; db: CalendarDatabase } {
+  let contents: string;
+  let parsed: unknown;
+  try {
+    contents = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    parsed = JSON.parse(contents);
+  } catch {
+    throw new DamagedDatabase(`Cannot load ${path}: invalid UTF-8 or JSON`);
+  }
+  if (parsed && typeof parsed === "object" && "version" in parsed && parsed.version !== 1) {
+    throw new Error(`Cannot load ${path}: unsupported database version`);
+  }
+  try {
+    if (looksLikeDatabase(parsed) && parsed.calendars.length) return { contents, db: parsed };
+  } catch (error) {
+    // cleanRecurrence throws on invalid rule values.
+    throw new DamagedDatabase(`Cannot load ${path}: ${error}`);
+  }
+  throw new DamagedDatabase(`Cannot load ${path}: malformed database structure`);
+}
+
+/** Offline only. The caller must hold cald's writer lock. */
+export function restoreDatabase(path = databasePath()): string | undefined {
+  const backup = path + ".bak";
+  const saved = readDatabaseFile(backup);
+  parseDatabase(backup, saved);
+  let preserved: string | undefined;
+  if (databaseFileInfo(path)) {
+    const current = readDatabaseFile(path);
+    try {
+      parseDatabase(path, current);
+      throw new Error(`Refusing to replace a healthy database at ${path}`);
+    } catch (error) {
+      if (!(error instanceof DamagedDatabase)) throw error;
+    }
+    preserved = `${path}.corrupt-${Date.now()}-${randomUUID()}`;
+    replaceFile(preserved, current);
+  }
+  replaceFile(path, saved);
+  return preserved;
+}
+
 export class CalendarStore {
   private db: CalendarDatabase;
   // Reuse the bytes already serialized for disk. Rollback must also work if disk reads fail.
   private committed!: string;
+  private backupConflict?: string;
 
   constructor(private readonly path = databasePath()) {
     this.db = this.load();
   }
 
   private load(): CalendarDatabase {
-    if (!lstatSync(this.path, { throwIfNoEntry: false })) {
+    const backup = this.path + ".bak";
+    if (!databaseFileInfo(this.path)) {
+      if (databaseFileInfo(backup)) {
+        throw new Error(`Missing ${this.path}. Backup exists at ${backup}. Use cald restore --yes to recover.`);
+      }
       const initial = defaultDatabase();
       this.write(initial);
       return initial;
     }
+    const bytes = readDatabaseFile(this.path);
+    const { db, contents } = parseDatabase(this.path, bytes);
+    this.committed = contents;
+    // Catch up after a crash between renames, or after a legacy daemon wrote the main file.
     try {
-      this.committed = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(this.path));
-      const parsed: unknown = JSON.parse(this.committed);
-      if (!looksLikeDatabase(parsed)) throw new Error("unsupported or malformed database structure");
-      if (parsed.calendars.length === 0) throw new Error("database has no calendars");
-      return parsed;
+      const info = databaseFileInfo(backup);
+      if (info) {
+        const saved = readDatabaseFile(backup);
+        if (saved.equals(bytes)) {
+          if (info.nlink === 1) return db;
+        } else {
+          const previous = parseDatabase(backup, saved).db;
+          if (previous.revision === db.revision) return db;
+          if (previous.revision > db.revision) throw new Error(`${backup} is newer than ${this.path}`);
+        }
+      }
     } catch (error) {
-      throw new Error(`Cannot load ${this.path}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+      if (!(error instanceof DamagedDatabase)) {
+        this.backupConflict = `Cannot safely replace ${backup}. Resolve the backup conflict and restart cald. ${error}`;
+        warnStorage(this.backupConflict);
+        return db;
+      }
     }
+    try { replaceFile(backup, bytes); }
+    catch (error) { warnStorage(`Could not seed ${backup}: ${error}`); }
+    return db;
   }
 
   private write(db: CalendarDatabase): void {
+    if (this.backupConflict) throw new Error(this.backupConflict);
     const contents = JSON.stringify(db, null, 2) + "\n";
-    const directory = dirname(this.path);
-    mkdirSync(directory, { recursive: true });
-    const temp = `${this.path}.${process.pid}.${randomUUID()}.tmp`;
-    const fd = openSync(temp, "wx", 0o600);
-    try {
-      try {
-        writeFileSync(fd, contents);
-        fsyncSync(fd);
-      } finally { closeSync(fd); }
-      renameSync(temp, this.path);
-    } catch (error) {
-      try { unlinkSync(temp); } catch { /* preserve the original error */ }
-      throw error;
-    }
+    saveDatabase(this.path, contents);
     this.committed = contents;
-
-    // The replacement is already visible. Do not roll it back in memory if directory sync fails.
-    if (process.platform !== "win32") {
-      try {
-        const dir = openSync(directory, "r");
-        try { fsyncSync(dir); } finally { closeSync(dir); }
-      } catch (error) {
-        log("error", `store: saved ${this.path} but could not sync its directory: ${error}`);
-      }
-    }
   }
 
   private commit(): void {
