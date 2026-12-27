@@ -173,7 +173,7 @@ export class DaemonClient {
   private wire: Wire | null = null;
   private buffer = "";
   private generation = 0;
-  private pending: Command[] = [];
+  private pending: { alias: string | null; command: Command }[] = [];
   private reconnecting = false;
   private alias: string | null = null;
   /** The SSH switch in progress; aborting it cancels its probes. */
@@ -234,7 +234,10 @@ export class DaemonClient {
     this.status(switched, silent);
     if (probed.buffered) this.consume(probed.buffered);
     wire.output.resume();
-    for (const command of this.pending.splice(0)) this.write(command);
+    for (const item of this.pending.splice(0)) {
+      if (item.alias === this.alias) this.write(item.command);
+      else this.pending.push(item);
+    }
     if (old && old !== wire) old.close();
   }
 
@@ -253,9 +256,9 @@ export class DaemonClient {
   }
 
   private write(command: Command): void {
-    if (!this.wire) { if (command.type !== "bootstrap" && command.type !== "probe") this.pending.push(command); return; }
+    if (!this.wire) { if (command.type !== "bootstrap" && command.type !== "probe") this.pending.push({ alias: this.alias, command }); return; }
     try { this.wire.input.write(JSON.stringify(command) + "\n"); }
-    catch { this.pending.push(command); }
+    catch { this.pending.push({ alias: this.alias, command }); }
   }
 
   private status(switched: boolean, silent = false): void {

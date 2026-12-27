@@ -126,6 +126,21 @@ describe("SSH route switches", () => {
     expect(daemon.switchPending).toBe(false);
   });
 
+  test("offline mutations wait for the original route even across a successful switch", async () => {
+    const routes = [respondingProxy(), respondingProxy(), respondingProxy()];
+    const writes: string[][] = routes.map(() => []);
+    routes.forEach((proxy, index) => proxy.stdin.on("data", chunk => writes[index]!.push(chunk.toString())));
+    const { client: daemon } = client({ spawn: () => routes.shift()! });
+    await daemon.switchSsh("first");
+    daemon.disconnect();
+    const reqId = daemon.createCalendar("Offline");
+    await daemon.switchSsh("second");
+    expect(writes[1]!.join("")).not.toContain(reqId);
+    await daemon.switchSsh("first");
+    expect(writes[2]!.join("").split(reqId)).toHaveLength(2);
+    daemon.disconnect();
+  });
+
   test("a failed switch says why", async () => {
     const broken = new FakeProcess();
     const { events, client: daemon } = client({ spawn: () => broken });

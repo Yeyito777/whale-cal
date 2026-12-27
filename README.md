@@ -309,6 +309,8 @@ daemon socket. `/ssh` with no argument reports the active route.
 While a switch connects, a progress view replaces the calendar until the remote
 calendar is in. `Esc` (or `/ssh cancel`) abandons it and keeps the current route;
 `Ctrl+C` quits. A failed switch reports why and also leaves the route unchanged.
+Changes queued while disconnected stay with their original route. They are sent
+when this TUI reconnects to that same local daemon or SSH alias.
 
 To open directly on a remote route, launch with `whale-cal --ssh my-host`. That
 TUI opens on the progress view; if the switch fails or is cancelled it falls
