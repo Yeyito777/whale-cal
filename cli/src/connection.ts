@@ -47,9 +47,10 @@ function requestPayload(command: Command | Record<string, unknown>, payload: str
     const timer = setTimeout(() => finish(new CalConnectionError(`cald did not respond within ${timeoutMs}ms.`)), timeoutMs);
     socket = connect(socketPath());
     socket.setNoDelay(true);
+    socket.setEncoding("utf8");
     socket.once("connect", () => socket!.write(payload));
     socket.on("data", chunk => {
-      buffer += chunk.toString("utf8");
+      buffer += chunk;
       let newline: number;
       while ((newline = buffer.indexOf("\n")) !== -1) {
         const line = buffer.slice(0, newline);

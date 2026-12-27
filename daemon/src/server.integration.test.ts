@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -74,4 +75,27 @@ test("JSON-lines clients query schema and state, mutate, and receive canonical b
   expect(listed?.type === "events_list" && listed.occurrences[0]?.event.title).toBe("Protocol test");
   expect(store.snapshot().events[0]?.title).toBe("Protocol test");
   expect(store.snapshot().events[0]?.completed).toBe(true);
+});
+
+test("a command split inside a UTF-8 character keeps the original title", async () => {
+  process.env.CAL_DISABLE_FILE_LOG = "1";
+  root = mkdtempSync(join(tmpdir(), "whale-cal-utf8-"));
+  const path = join(root, "cald.sock");
+  const store = new CalendarStore(join(root, "calendar.json"));
+  let handler: ReturnType<typeof createHandler>;
+  server = new DaemonServer(path, (client, command) => handler(client, command));
+  handler = createHandler(server, store);
+  await server.start();
+
+  const title = "Quiz 📚";
+  const bytes = Buffer.from(JSON.stringify({ type: "create_event", reqId: "add", event: { title, startDate: "2027-01-12" } }) + "\n");
+  const split = bytes.indexOf("📚") + 1;
+  socket = connect(path);
+  socket.setEncoding("utf8");
+  // Wait for the probe response before sending the rest of the character.
+  socket.write(Buffer.concat([Buffer.from('{"type":"probe","reqId":"ready"}\n'), bytes.subarray(0, split)]));
+  await once(socket, "data");
+  socket.write(bytes.subarray(split));
+  await once(socket, "data");
+  expect(store.snapshot().events[0]?.title).toBe(title);
 });

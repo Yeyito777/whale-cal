@@ -49,13 +49,14 @@ export class DaemonServer {
     const client: ClientConnection = { id, socket, buffer: "" };
     this.clients.set(id, client);
     socket.setNoDelay(true);
+    socket.setEncoding("utf8");
     socket.on("data", chunk => this.data(client, chunk));
     socket.on("close", () => this.clients.delete(id));
     socket.on("error", error => log("warn", `server: client ${id}: ${error.message}`));
   }
 
   private data(client: ClientConnection, chunk: Buffer | string): void {
-    client.buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    client.buffer += chunk;
     let newline: number;
     while ((newline = client.buffer.indexOf("\n")) !== -1) {
       const line = client.buffer.slice(0, newline).trim();
