@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createEditor, createState, editorDraft, settleEditorSave, type EditorState } from "./state";
+import { createEditor, createState, editorDraft, editorPatch, settleEditorSave, type EditorState } from "./state";
 import { inputWindow, width, wrapText } from "./text";
 import { focusPrompt } from "./focus";
 
@@ -99,4 +99,33 @@ test("editing an event in similarly named calendars preserves its ID and rejects
   expect(() => editorDraft(state, state.editor!)).toThrow("ambiguous");
   set(state.editor!, "calendar", "two");
   expect(editorDraft(state, state.editor!).calendarId).toBe("two");
+});
+
+test("editing a title does not overwrite room, notes or schedule changes from another client", () => {
+  const state = fixture();
+  const original = {
+    id: "lecture", title: "Lecture", calendarId: "personal", location: "BA 100", notes: "Room 100",
+    startDate: "2027-01-11", endDate: "2027-01-11", startTime: "10:00", endTime: "11:00",
+    recurrence: { frequency: "weekly" as const, interval: 1, until: "2027-04-05" }, createdAt: "", updatedAt: "",
+  };
+  const editor = createEditor(state, original);
+  state.database.events = [{ ...original, location: "BA 101", notes: "Bring slides", startTime: "10:30" }];
+  set(editor, "title", "CSC Lecture");
+  expect(editorPatch(original, editorDraft(state, editor))).toEqual({ title: "CSC Lecture" });
+  set(editor, "notes", "");
+  set(editor, "endTime", "");
+  set(editor, "repeat", "none");
+  expect(editorPatch(original, editorDraft(state, editor))).toEqual({ title: "CSC Lecture", notes: null, endTime: null, recurrence: null });
+});
+
+test("a save follows a moved event when the inspected date no longer contains it", () => {
+  const state = fixture();
+  const event = { id: "class", calendarId: "personal", title: "Lab", startDate: "2026-09-15", endDate: "2026-09-15", createdAt: "", updatedAt: "" };
+  state.editor = createEditor(state, event);
+  state.editor.saving = "update";
+  state.editor.saveDate = state.selectedDate;
+  const moved = { ...event, startDate: "2026-09-16", endDate: "2026-09-16" };
+  state.database.events = [moved];
+  settleEditorSave(state, "update", moved);
+  expect(state.selectedDate).toBe(moved.startDate);
 });

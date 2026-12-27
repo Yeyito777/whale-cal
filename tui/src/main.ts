@@ -5,7 +5,7 @@ import { handleDeadlineScroll } from "./deadline-scroll";
 import { handleViewNavigation } from "./view-navigation";
 import { deadlineKey, type DeadlineFilter } from "./deadline-list";
 import { addDays, addMonths, eventIsCompleted, occurrencesForRange, todayKey } from "@whale-cal/shared/dates";
-import type { CalendarEvent, CalendarItemKind, CalendarView, EventDraft, EventPatch } from "@whale-cal/shared/types";
+import type { CalendarEvent, CalendarItemKind, CalendarView, EventDraft } from "@whale-cal/shared/types";
 import { DaemonClient, type ClientEvent } from "./client";
 import { takeEarlySshProcess } from "./early-ssh";
 import { runCommand, type CommandAction } from "./commands";
@@ -23,7 +23,7 @@ import { loadPreferences, savePreferences } from "./preferences";
 import { render } from "./render";
 import { reusingSshConnector } from "./ssh-mux";
 import {
-  deadlineCompletionTargets, deadlinesInView, markDeadline, moveDeadlineSelection, setDeadlineFilter, createEditor, createState, editorDraft, editorItemKind, setEditorItemKind, eventsOnSelectedDate,
+  deadlineCompletionTargets, deadlinesInView, markDeadline, moveDeadlineSelection, setDeadlineFilter, createEditor, createState, editorDraft, editorPatch, editorItemKind, setEditorItemKind, eventsOnSelectedDate,
   moveDate, selectDate, selectedCalendar, selectedOccurrence, setNotice, settleEditorSave, syncEditorDates, toggleCalendarVisibility, visibleEvents, type AppState, type EditorState,
 } from "./state";
 import {
@@ -262,17 +262,10 @@ function saveEditor(editor: EditorState): void {
     if (!client.connected) throw new Error("Offline. Your draft is kept here; reconnect before saving.");
     const draft = editorDraft(state, editor);
     editor.error = undefined;
-    editor.saveDate = editor.originalDate === draft.startDate ? state.selectedDate : draft.startDate;
-    if (editor.kind === "edit" && editor.eventId) {
-      const patch: EventPatch = {
-        ...draft,
-        startTime: draft.startTime ?? null,
-        endTime: draft.endTime ?? null,
-        location: draft.location ?? null,
-        notes: draft.notes ?? null,
-        recurrence: draft.recurrence ?? null,
-      };
-      const reqId = client.updateEvent(editor.eventId, patch);
+    const original = editor.originalEvent;
+    editor.saveDate = original?.startDate === draft.startDate ? state.selectedDate : draft.startDate;
+    if (original) {
+      const reqId = client.updateEvent(original.id, editorPatch(original, draft));
       editor.saving = reqId;
       track(reqId, `Updated “${draft.title}”.`);
     } else {

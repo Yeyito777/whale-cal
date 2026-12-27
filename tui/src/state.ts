@@ -1,7 +1,7 @@
 import type { DeadlineListViewport } from "./deadline-scroll";
 import { deadlineKey, deadlineOccurrences, filterDeadlines, type DeadlineFilter } from "./deadline-list";
 import { addDays, eventIsCompleted, isDateKey, isTimeKey, occurrencesOnDate, todayKey } from "@whale-cal/shared/dates";
-import type { Calendar, CalendarDatabase, CalendarEvent, CalendarItemKind, CalendarView, DateKey, EventDraft, EventOccurrence, RecurrenceRule } from "@whale-cal/shared/types";
+import type { Calendar, CalendarDatabase, CalendarEvent, CalendarItemKind, CalendarView, DateKey, EventDraft, EventOccurrence, EventPatch, RecurrenceRule } from "@whale-cal/shared/types";
 import { focusCalendar } from "./focus";
 
 export type Focus = "calendar" | "sidebar";
@@ -20,14 +20,13 @@ export type EditorFieldKey = "title" | "itemKind" | "startDate" | "endDate" | "s
 export interface EditorField { key: EditorFieldKey; label: string; value: string }
 export interface EditorState {
   kind: "create" | "edit";
-  eventId?: string;
+  originalEvent?: CalendarEvent;
   fields: EditorField[];
   active: number;
   cursor: number;
   mode: VimMode;
   error?: string;
   saving?: string;
-  originalDate?: DateKey;
   originalCalendar?: Pick<Calendar, "id" | "name">;
   saveDate?: DateKey;
   lastStartDate?: DateKey;
@@ -183,9 +182,9 @@ export function createEditor(state: AppState, event?: CalendarEvent): EditorStat
     { key: "notes", label: "Notes", value: event?.notes ?? "" },
   ];
   const editor: EditorState = {
-    kind: event ? "edit" : "create", ...(event ? { eventId: event.id } : {}), fields,
+    kind: event ? "edit" : "create", originalEvent: event, fields,
     originalCalendar: calendar && { id: calendar.id, name: calendar.name },
-    active: 0, cursor: fields[0]!.value.length, mode: "insert", originalDate: event?.startDate, lastStartDate: event?.startDate ?? state.selectedDate,
+    active: 0, cursor: fields[0]!.value.length, mode: "insert", lastStartDate: event?.startDate ?? state.selectedDate,
   };
   if (event?.kind === "deadline") setEditorItemKind(editor, "deadline");
   return editor;
@@ -281,13 +280,29 @@ export function editorDraft(state: AppState, editor: EditorState): EventDraft {
   };
 }
 
+// Broadcasts can replace the event while the form is open. Only send fields
+// the user changed, so unrelated edits by another client survive the save.
+export function editorPatch(original: CalendarEvent, draft: EventDraft): EventPatch {
+  const patch: EventPatch = {};
+  if (draft.kind !== (original.kind ?? "event")) patch.kind = draft.kind;
+  for (const key of ["title", "calendarId", "startDate", "endDate"] as const) {
+    if (draft[key] !== original[key]) patch[key] = draft[key];
+  }
+  for (const key of ["startTime", "endTime", "location", "notes"] as const) {
+    if (draft[key] !== original[key]) patch[key] = draft[key] ?? null;
+  }
+  if (recurrenceText(draft.recurrence) !== recurrenceText(original.recurrence)) patch.recurrence = draft.recurrence ?? null;
+  return patch;
+}
+
 export function setNotice(state: AppState, text: string, kind: Notice["kind"] = "info"): void {
   state.notice = { text, kind, at: Date.now() };
 }
 
 export function settleEditorSave(state: AppState, reqId: string, event: CalendarEvent): void {
   if (state.editor?.saving !== reqId) return;
-  selectDate(state, state.editor.saveDate ?? event.startDate);
+  const date = state.editor.saveDate;
+  selectDate(state, date && occurrencesOnDate([event], date).length ? date : event.startDate);
   state.editor = null;
   focusCalendar(state);
   state.dayOpen = state.view !== "deadlines";
