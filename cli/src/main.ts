@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { addDays, eventIsCompleted, formatItemTime, isDateKey, isTimeKey, todayKey } from "@whale-cal/shared/dates";
 import type { Command, Event } from "@whale-cal/shared/protocol";
-import type { Calendar, CalendarGroup, CalendarPatch, CalendarEvent, CalendarItemKind, EventDraft, EventPatch, RecurrenceRule } from "@whale-cal/shared/types";
+import type { Calendar, CalendarGroup, CalendarPatch, CalendarEvent, CalendarItemKind, EventDraft, EventOccurrence, EventPatch, RecurrenceRule } from "@whale-cal/shared/types";
 import { request, requestRaw } from "./connection";
 
 const HELP = `Whale Cal CLI — daemon-backed calendar access for people and AI agents
@@ -20,7 +20,9 @@ Usage:
   cal event get ID [--json]
   cal event create --title TEXT --date YYYY-MM-DD [options]
   cal event update ID [options]
-  cal event delete ID --yes [--json]
+  cal event edit ID --date YYYY-MM-DD [--move-to YYYY-MM-DD] [options] [--json]
+  cal event delete ID [--date YYYY-MM-DD] --yes [--json]
+  cal event reset ID --date YYYY-MM-DD --yes [--json]
   cal event complete ID [--date YYYY-MM-DD] [--json]
   cal event reopen ID [--date YYYY-MM-DD] [--json]
   cal calendar create --name TEXT [--color '#rrggbb'] [--group ID|NAME] [--json]
@@ -29,7 +31,7 @@ Usage:
   cal ipc
 
 Event create options:
-  --type event|deadline  Default: event. Also supported by event update.
+  --type event|deadline  Default: event. Also supported by event update and edit.
   --end-date DATE        Multi-day inclusive end (defaults to --date)
   --start HH:mm          Start wall time; omit for an all-day event
   --end HH:mm            End wall time
@@ -46,11 +48,20 @@ Event update options:
   --until DATE, --count NUMBER, --all-day, --clear-location, --clear-notes,
   --clear-repeat
 
-Completion: --date is required for recurring events and identifies the occurrence
-start date. Completing one occurrence never completes the entire series.
+Repeating events and deadlines:
+  update changes the series. Its --date sets the series start date.
+  edit changes one occurrence. Use --date for its original scheduled start,
+  even after a move. Use --move-to to shift it, preserving its duration.
+  Other update options apply except --repeat, --until, --count, --clear-repeat.
+  delete with --date removes one occurrence. Without --date it deletes the series.
+  reset discards edits or restores a removed occurrence on its original date.
+  complete and reopen require --date for a recurring item.
+  Use the base event ID and original date for edit, delete, reset, complete and
+  reopen. In events --json use event.id and occurrenceDate (default startDate).
+  With --json, edit, delete --date and reset return the updated series.
 
-Deadlines: --date is the due date; --start is the optional due time. Omit --start
-for a date-only deadline. Deadlines cannot have --end or a different --end-date,
+Deadlines: create and update take --date for the due date. Use --start for an
+optional due time. Deadlines cannot have --end or a different --end-date,
 never block free time, and support recurrence and completion like events.
 Updating --type deadline removes the old duration unless end fields are explicit.
 
@@ -65,7 +76,7 @@ Omit --color when creating a calendar to pick a distinct unused color automatica
 Use --color only for an intentional custom color.
 Groups organize calendars; collapsing a group never hides its events.
 Deleting a group ungroups its calendars; it never deletes calendars or events.
-Delete commands require --yes. IDs are stable base-event/calendar/group IDs.`;
+Delete and reset commands require --yes. IDs are stable base-event/calendar/group IDs.`;
 
 class UsageError extends Error {}
 type OptionValue = string | true;
@@ -204,9 +215,10 @@ async function calendarId(value: string | undefined): Promise<string | undefined
   throw new UsageError(`Calendar '${value}' was not found.`);
 }
 
-function eventLine(event: CalendarEvent, startDate = event.startDate, endDate = event.endDate, occurrenceId = event.id): string {
+function eventLine({ event, startDate, endDate, id, occurrenceDate }: EventOccurrence): string {
+  const original = occurrenceDate && occurrenceDate !== startDate ? ` [original:${occurrenceDate}]` : "";
   const dates = endDate === startDate ? startDate : `${startDate}–${endDate}`;
-  return `${dates}  ${formatItemTime(event).padEnd(13)}  ${event.kind === "deadline" ? "◆ " : ""}${eventIsCompleted(event, startDate) ? "[done] " : ""}${event.title}  [event:${event.id}] [occurrence:${occurrenceId}] [calendar:${event.calendarId}]`;
+  return `${dates}  ${formatItemTime(event).padEnd(13)}  ${event.kind === "deadline" ? "◆ " : ""}${eventIsCompleted(event, startDate) ? "[done] " : ""}${event.title}  [event:${event.id}] [occurrence:${id}]${original} [calendar:${event.calendarId}]`;
 }
 
 function printEventDetails(event: CalendarEvent): void {
@@ -219,6 +231,10 @@ function printEventDetails(event: CalendarEvent): void {
   console.log(`When:        ${event.startDate}${event.endDate !== event.startDate ? ` through ${event.endDate}` : ""}, ${formatItemTime(event)}`);
   if (event.location) console.log(`Location:    ${event.location}`);
   if (event.recurrence) console.log(`Repeat:      ${event.recurrence.frequency}/${event.recurrence.interval}${event.recurrence.until ? ` until ${event.recurrence.until}` : ""}${event.recurrence.count ? ` count ${event.recurrence.count}` : ""}`);
+  for (const [date, patch] of Object.entries(event.exceptions ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+    const change = !patch ? "removed" : patch.startDate && patch.startDate !== date ? `moved to ${patch.startDate}` : "edited";
+    console.log(`Exception:   ${date} ${change}`);
+  }
   if (event.notes) console.log(`Notes:\n${event.notes}`);
 }
 
@@ -264,7 +280,7 @@ async function eventsCommand(parsed: Parsed): Promise<void> {
   if (event.type !== "events_list") throw new Error("Unexpected daemon response.");
   if (flag(parsed, "json")) { printJson(event.occurrences); return; }
   if (!event.occurrences.length) { console.log(`No events from ${from} through ${to}.`); return; }
-  for (const item of event.occurrences) console.log(eventLine(item.event, item.startDate, item.endDate, item.id));
+  for (const item of event.occurrences) console.log(eventLine(item));
 }
 
 async function eventGet(parsed: Parsed): Promise<void> {
@@ -281,10 +297,11 @@ function itemKind(parsed: Parsed): CalendarItemKind | undefined {
   return kind;
 }
 
-const EVENT_VALUE_OPTIONS = ["type", "title", "date", "end-date", "start", "end", "calendar", "location", "notes-stdin", "repeat", "until", "count", "json"] as const;
+const EVENT_FIELDS = ["type", "title", "date", "end-date", "start", "end", "calendar", "location", "notes-stdin", "json"] as const;
+const REPEAT_OPTIONS = ["repeat", "until", "count"] as const;
 
 async function eventCreate(parsed: Parsed): Promise<void> {
-  allowed(parsed, EVENT_VALUE_OPTIONS);
+  allowed(parsed, [...EVENT_FIELDS, ...REPEAT_OPTIONS]);
   if (parsed.positionals.length) throw new UsageError("event create takes options, not positional arguments.");
   const title = option(parsed, "title");
   if (!title?.trim()) throw new UsageError("--title is required.");
@@ -311,9 +328,13 @@ async function eventCreate(parsed: Parsed): Promise<void> {
   if (flag(parsed, "json")) printJson(response.event); else console.log(`Created. Event ID: ${response.event.id}`);
 }
 
-async function eventUpdate(parsed: Parsed): Promise<void> {
-  allowed(parsed, [...EVENT_VALUE_OPTIONS, "all-day", "clear-location", "clear-notes", "clear-repeat"]);
-  if (parsed.positionals.length !== 1) throw new UsageError("event update requires exactly one event ID.");
+async function eventUpdate(operation: "update" | "edit", parsed: Parsed): Promise<void> {
+  const fields = [...EVENT_FIELDS, "all-day", "clear-location", "clear-notes"];
+  allowed(parsed, operation === "edit" ? [...fields, "move-to"] : [...fields, ...REPEAT_OPTIONS, "clear-repeat"]);
+  if (parsed.positionals.length !== 1) throw new UsageError(`event ${operation} requires exactly one event ID.`);
+  const id = parsed.positionals[0]!;
+  const occurrenceDate = operation === "edit" ? requireDate(option(parsed, "date"), "--date") : undefined;
+  const startOption = operation === "edit" ? "move-to" : "date";
   if (flag(parsed, "all-day") && (option(parsed, "start") || option(parsed, "end"))) throw new UsageError("--all-day cannot be combined with --start or --end.");
   if (flag(parsed, "clear-location") && option(parsed, "location") !== undefined) throw new UsageError("Use either --location or --clear-location.");
   if (flag(parsed, "clear-notes") && flag(parsed, "notes-stdin")) throw new UsageError("Use either --notes-stdin or --clear-notes.");
@@ -324,7 +345,7 @@ async function eventUpdate(parsed: Parsed): Promise<void> {
   const patch: EventPatch = {};
   if (itemKind(parsed)) patch.kind = itemKind(parsed);
   if (option(parsed, "title") !== undefined) patch.title = option(parsed, "title")!;
-  if (option(parsed, "date") !== undefined) patch.startDate = requireDate(option(parsed, "date"), "--date");
+  if (option(parsed, startOption) !== undefined) patch.startDate = requireDate(option(parsed, startOption), `--${startOption}`);
   if (option(parsed, "end-date") !== undefined) patch.endDate = requireDate(option(parsed, "end-date"), "--end-date");
   if (option(parsed, "calendar") !== undefined) patch.calendarId = await calendarId(option(parsed, "calendar"));
   if (flag(parsed, "all-day")) { patch.startTime = null; patch.endTime = null; }
@@ -338,10 +359,13 @@ async function eventUpdate(parsed: Parsed): Promise<void> {
   if (flag(parsed, "clear-notes")) patch.notes = null;
   if (repeat) patch.recurrence = repeat;
   if (flag(parsed, "clear-repeat")) patch.recurrence = null;
-  if (!Object.keys(patch).length) throw new UsageError("event update requires at least one field to change.");
-  const response = await request({ type: "update_event", reqId: reqId(), id: parsed.positionals[0]!, patch });
+  if (!Object.keys(patch).length) throw new UsageError(`event ${operation} requires at least one field to change.`);
+  const command: Command = occurrenceDate
+    ? { type: "update_occurrence", reqId: reqId(), id, occurrenceDate, patch }
+    : { type: "update_event", reqId: reqId(), id, patch };
+  const response = await request(command);
   if (response.type !== "event_updated") throw new Error("Unexpected daemon response.");
-  if (flag(parsed, "json")) printJson(response.event); else console.log(`Updated. Event ID: ${response.event.id}`);
+  if (flag(parsed, "json")) printJson(response.event); else console.log(`Updated. Event ID: ${response.event.id}${occurrenceDate ? ` · ${occurrenceDate}` : ""}`);
 }
 
 async function eventCompletion(parsed: Parsed, completed: boolean): Promise<void> {
@@ -355,11 +379,23 @@ async function eventCompletion(parsed: Parsed, completed: boolean): Promise<void
   else console.log(`${completed ? "Completed" : "Reopened"}. Event ID: ${response.event.id}${occurrenceDate ? ` · ${occurrenceDate}` : ""}`);
 }
 
-async function eventDelete(parsed: Parsed): Promise<void> {
-  allowed(parsed, ["yes", "json"]);
-  if (parsed.positionals.length !== 1) throw new UsageError("event delete requires exactly one event ID.");
-  if (!flag(parsed, "yes")) throw new UsageError("Refusing to delete without --yes.");
+async function eventDeleteOrReset(operation: "delete" | "reset", parsed: Parsed): Promise<void> {
+  allowed(parsed, ["date", "yes", "json"]);
+  if (parsed.positionals.length !== 1) throw new UsageError(`event ${operation} requires exactly one event ID.`);
+  if (!flag(parsed, "yes")) throw new UsageError(`Refusing to ${operation} without --yes.`);
   const id = parsed.positionals[0]!;
+  if (operation === "reset" || parsed.options.has("date")) {
+    const occurrenceDate = requireDate(option(parsed, "date"), "--date");
+    const command: Command = {
+      type: operation === "reset" ? "reset_occurrence" : "delete_occurrence",
+      reqId: reqId(), id, occurrenceDate,
+    };
+    const response = await request(command);
+    if (response.type !== "event_updated") throw new Error("Unexpected daemon response.");
+    if (flag(parsed, "json")) printJson(response.event);
+    else console.log(`${operation === "reset" ? "Reset" : "Deleted"} occurrence. Event ID: ${id} · ${occurrenceDate}`);
+    return;
+  }
   const response = await request({ type: "delete_event", reqId: reqId(), id });
   if (response.type !== "event_deleted") throw new Error("Unexpected daemon response.");
   if (flag(parsed, "json")) printJson({ deleted: true, id }); else console.log(`Deleted. Event ID: ${id}`);
@@ -444,11 +480,11 @@ async function main(argv: string[]): Promise<void> {
       const operation = parsed.positionals.shift();
       if (operation === "get") await eventGet(parsed);
       else if (operation === "create") await eventCreate(parsed);
-      else if (operation === "update") await eventUpdate(parsed);
-      else if (operation === "delete") await eventDelete(parsed);
+      else if (operation === "update" || operation === "edit") await eventUpdate(operation, parsed);
+      else if (operation === "delete" || operation === "reset") await eventDeleteOrReset(operation, parsed);
       else if (operation === "complete") await eventCompletion(parsed, true);
       else if (operation === "reopen") await eventCompletion(parsed, false);
-      else throw new UsageError("event requires get, create, update, delete, complete, or reopen.");
+      else throw new UsageError("event requires get, create, update, edit, delete, reset, complete, or reopen.");
       return;
     }
     case "calendar": {

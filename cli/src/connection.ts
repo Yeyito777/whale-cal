@@ -13,6 +13,9 @@ const RESPONSE_TYPES: Partial<Record<Command["type"], Event["type"]>> = {
   get_event: "event_details",
   create_event: "event_created",
   update_event: "event_updated",
+  update_occurrence: "event_updated",
+  delete_occurrence: "event_updated",
+  reset_occurrence: "event_updated",
   complete_event: "event_updated",
   delete_event: "event_deleted",
   create_calendar: "calendar_created",
@@ -47,7 +50,7 @@ function requestPayload(command: Command | Record<string, unknown>, payload: str
 
     // A save waits for two staged files and the directory to reach disk.
     // Losing its reply after submission does not mean the change failed.
-    const mutation = typeof command.type === "string" && /^(create|update|delete|complete)_/.test(command.type);
+    const mutation = typeof command.type === "string" && /^(create|update|delete|reset|complete)_/.test(command.type);
     const timeout = timeoutMs ?? (mutation ? 15_000 : 5_000);
     let submitted = false;
     const interrupted = (message: string) => finish(new CalConnectionError(submitted
