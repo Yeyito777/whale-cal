@@ -4,15 +4,15 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-function start(root: string) {
-  return Bun.spawn([process.execPath, join(import.meta.dir, "main.ts")], {
+function start(root: string, ...args: string[]) {
+  return Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), ...args], {
     env: { ...process.env, CAL_CONFIG_DIR: root, CAL_DISABLE_FILE_LOG: "0" },
     stdout: "ignore", stderr: "pipe",
   });
 }
 
-async function expectBlocked(root: string) {
-  const rival = start(root);
+async function expectBlocked(root: string, ...args: string[]) {
+  const rival = start(root, ...args);
   try {
     expect(await Promise.race([rival.exited, Bun.sleep(2000).then(() => "timeout")])).toBe(1);
     expect(await new Response(rival.stderr).text()).toContain("already running");
@@ -45,6 +45,7 @@ test.skipIf(process.platform === "win32")("a stalled daemon retains its socket a
     const originalData = readFileSync(data, "utf8");
     process.kill(owner.pid, "SIGSTOP");
     await expectBlocked(root);
+    await expectBlocked(root, "restore", "--yes");
     expect(Number(readFileSync(pid, "utf8"))).toBe(owner.pid);
     expect(statSync(socket).ino).toBe(originalSocket);
 
@@ -74,6 +75,7 @@ test.skipIf(process.platform === "win32")("upgrade never replaces a listening so
     await new Promise<void>((resolve, reject) => server.once("error", reject).listen(socket, resolve));
     const inode = statSync(socket).ino;
     await expectBlocked(root);
+    await expectBlocked(root, "restore", "--yes");
     expect(statSync(socket).ino).toBe(inode);
     expect(existsSync(join(root, "data/calendar.json"))).toBe(false);
   } finally {

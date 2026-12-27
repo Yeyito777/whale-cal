@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from
 import { pidPath, runtimeDir, socketPath, isWindows } from "@whale-cal/shared/paths";
 import { DAEMON_RESTART_EXIT_CODE, loadFailureMessage, loadFailurePath } from "@whale-cal/shared/lifecycle";
 import { DaemonServer } from "./server";
-import { CalendarStore } from "./store";
+import { CalendarStore, restoreDatabase } from "./store";
 import { createHandler } from "./handler";
 import { runIpcProxy } from "./ipc-proxy";
 import { log } from "./log";
@@ -60,10 +60,27 @@ function acquireLock(): Database {
   }
 }
 
-async function start(): Promise<void> {
+async function acquireWriterLock(): Promise<Database> {
   mkdirSync(runtimeDir(), { recursive: true });
   const lock = acquireLock();
-  if (await probe("startup")) throw new Error("cald is already running");
+  if (await probe("startup")) {
+    lock.close();
+    throw new Error("cald is already running");
+  }
+  return lock;
+}
+
+async function restore(): Promise<void> {
+  const lock = await acquireWriterLock();
+  try {
+    const preserved = restoreDatabase();
+    console.log("Restored calendar.json from calendar.json.bak.");
+    if (preserved) console.log(`Damaged original preserved at ${preserved}`);
+  } finally { lock.close(); }
+}
+
+async function start(): Promise<void> {
+  const lock = await acquireWriterLock();
   process.once("exit", () => {
     try { unlinkSync(PID); } catch { /* best effort */ }
     lock.close();
@@ -103,6 +120,12 @@ if (command === "proxy") {
     console.log(running ? `cald is running (${SOCKET})` : loadFailureMessage() ?? "cald is not running");
     process.exit(running ? 0 : 1);
   });
+} else if (command === "restore") {
+  if (process.argv.length !== 4 || process.argv[3] !== "--yes") {
+    console.error("Usage: cald restore --yes");
+    process.exit(2);
+  }
+  restore().catch(error => { console.error(`cald: ${error.message}`); process.exit(1); });
 } else if (command) {
   console.error(`Unknown cald command: ${command}`);
   process.exit(2);
