@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { connect } from "node:net";
 import { resolve } from "node:path";
 import { existsSync } from "node:fs";
+import { loadFailureMessage } from "../shared/src/lifecycle";
 import { isWindows, socketPath } from "../shared/src/paths";
 import { offerEarlySshProcess } from "../tui/src/early-ssh";
 import { LAUNCH_USAGE, parseLaunchArgs, type LaunchOptions } from "../tui/src/launch-args";
@@ -44,7 +45,7 @@ async function ensureDaemon(): Promise<void> {
     await Bun.sleep(50);
     if (await probe()) return;
   }
-  throw new Error("cald did not become ready; inspect config/runtime/cald.log");
+  throw new Error(loadFailureMessage() ?? "cald did not become ready; inspect config/runtime/cald.log");
 }
 
 const args = process.argv.slice(2);
@@ -60,6 +61,12 @@ if (launch.sshAlias) {
   offerEarlySshProcess(launch.sshAlias, spawnReusingSshProxy(launch.sshAlias));
   // The local daemon is only the fallback for a failed or cancelled switch: never wait for it.
   ensureDaemon().catch(() => {});
-} else await ensureDaemon();
+} else {
+  try { await ensureDaemon(); }
+  catch (error) {
+    console.error(`whale-cal: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
+}
 // In-process: a second Bun runtime would only add its startup to every launch.
 await import("../tui/src/main");

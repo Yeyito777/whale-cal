@@ -3,6 +3,7 @@ import { connect, type Socket } from "node:net";
 import { hostname } from "node:os";
 import type { Readable, Writable } from "node:stream";
 import { existsSync } from "node:fs";
+import { loadFailureMessage } from "@whale-cal/shared/lifecycle";
 import { isWindows, socketPath } from "@whale-cal/shared/paths";
 import type { Command, Event } from "@whale-cal/shared/protocol";
 import type { CalendarPatch, EventDraft, EventPatch } from "@whale-cal/shared/types";
@@ -41,7 +42,7 @@ const errorMessage = (error: unknown) => error instanceof Error ? error.message 
 
 function localWire(path: string): Promise<Wire> {
   return new Promise((resolve, reject) => {
-    if (!isWindows && !existsSync(path)) { reject(new Error(`cald socket not found at ${path}`)); return; }
+    if (!isWindows && !existsSync(path)) { reject(new Error(loadFailureMessage() ?? `cald socket not found at ${path}`)); return; }
     const socket: Socket = connect(path);
     let settled = false;
     socket.once("connect", () => {
@@ -51,7 +52,7 @@ function localWire(path: string): Promise<Wire> {
       socket.setEncoding("utf8");
       resolve({ input: socket, output: socket, emitter: socket, close: () => socket.destroy(), label: path });
     });
-    socket.once("error", error => { if (!settled) reject(new Error(`cannot connect to cald: ${error.message}`)); });
+    socket.once("error", error => { if (!settled) reject(new Error(loadFailureMessage() ?? `cannot connect to cald: ${error.message}`)); });
   });
 }
 

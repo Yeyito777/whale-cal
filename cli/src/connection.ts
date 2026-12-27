@@ -1,4 +1,5 @@
 import { connect, type Socket } from "node:net";
+import { loadFailureMessage } from "@whale-cal/shared/lifecycle";
 import { socketPath } from "@whale-cal/shared/paths";
 import type { Command, Event } from "@whale-cal/shared/protocol";
 
@@ -74,7 +75,7 @@ function requestPayload(command: Command | Record<string, unknown>, payload: str
       const suffix = (error as NodeJS.ErrnoException).code === "ENOENT" || (error as NodeJS.ErrnoException).code === "ECONNREFUSED"
         ? " Is cald running? Start it with `bun run daemon` from the Whale Cal project."
         : "";
-      finish(new CalConnectionError(`Cannot connect to cald at ${socketPath()}: ${error.message}.${suffix}`));
+      finish(new CalConnectionError(loadFailureMessage() ?? `Cannot connect to cald at ${socketPath()}: ${error.message}.${suffix}`));
     });
     socket.once("close", () => {
       if (!settled) finish(new CalConnectionError("cald closed the connection before replying."));

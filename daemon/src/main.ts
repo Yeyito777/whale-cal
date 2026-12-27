@@ -1,8 +1,8 @@
 import { Database } from "bun:sqlite";
 import { connect } from "node:net";
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { pidPath, runtimeDir, socketPath, isWindows } from "@whale-cal/shared/paths";
-import { DAEMON_RESTART_EXIT_CODE } from "@whale-cal/shared/lifecycle";
+import { DAEMON_RESTART_EXIT_CODE, loadFailureMessage, loadFailurePath } from "@whale-cal/shared/lifecycle";
 import { DaemonServer } from "./server";
 import { CalendarStore } from "./store";
 import { createHandler } from "./handler";
@@ -69,7 +69,14 @@ async function start(): Promise<void> {
     lock.close();
   });
   writeFileSync(PID, String(process.pid), { mode: 0o600 });
-  const store = new CalendarStore();
+  let store: CalendarStore;
+  try {
+    store = new CalendarStore();
+  } catch (error) {
+    try { appendFileSync(loadFailurePath, "", { mode: 0o600 }); } catch { /* disk may be full */ }
+    throw error;
+  }
+  try { unlinkSync(loadFailurePath); } catch { /* no previous failure */ }
   let handler: ReturnType<typeof createHandler> | null = null;
   const server = new DaemonServer(SOCKET, (client, command) => handler?.(client, command));
   let stopping = false;
@@ -90,10 +97,10 @@ async function start(): Promise<void> {
 
 const command = process.argv[2];
 if (command === "proxy") {
-  runIpcProxy(SOCKET).catch(error => { console.error(error.message); process.exit(1); });
+  runIpcProxy(SOCKET).catch(error => { console.error(loadFailureMessage() ?? error.message); process.exit(1); });
 } else if (command === "status") {
   probe("status").then(running => {
-    console.log(running ? `cald is running (${SOCKET})` : "cald is not running");
+    console.log(running ? `cald is running (${SOCKET})` : loadFailureMessage() ?? "cald is not running");
     process.exit(running ? 0 : 1);
   });
 } else if (command) {

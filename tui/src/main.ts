@@ -216,7 +216,10 @@ function scheduleReconnect(): void {
   reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
     try { await client.connect(); }
-    catch { scheduleReconnect(); }
+    catch (error) {
+      notice(error instanceof Error ? error.message : String(error), "error");
+      scheduleReconnect();
+    }
   }, 1000);
 }
 
