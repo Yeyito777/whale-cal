@@ -17,6 +17,7 @@ export function renderDeadlines(state: AppState, columns: number, height: number
   const rows = Array.from({ length: height }, () => styled("", columns));
   const left = state.layout.mainLeft, top = state.layout.bodyTop;
   const controls = (row: number, choices: Array<[string, string, boolean?]>) => {
+    if (row >= height - 1) return; // Last row belongs to the list footer.
     let line = " ";
     for (const [label, action, active] of choices) {
       const text = ` ${label} `, column = width(line);

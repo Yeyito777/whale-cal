@@ -509,7 +509,7 @@ export function buildFrame(state: AppState): { rows: string[]; cursor: string } 
   const sidebarWidth = sidebarWidthFor(state);
   const mainWidth = state.cols - sidebarWidth;
   state.layout = emptyLayout(sidebarWidth, bodyTop, footerTop - 1);
-  rows[1] = renderToolbar(state);
+  if (state.rows >= STATUSLINE_HEIGHT + 5) rows[1] = renderToolbar(state);
   const sidebar = sidebarWidth ? renderSidebar(state, bodyHeight, sidebarWidth) : [];
   const main = state.dayOpen ? Array.from({ length: bodyHeight }, () => segment("", mainWidth))
     : state.view === "deadlines" ? renderDeadlines(state, mainWidth, bodyHeight)
@@ -528,6 +528,7 @@ export function buildFrame(state: AppState): { rows: string[]; cursor: string } 
   let overlayCursor: { row: number; col: number } | null = null;
   if (state.dayOpen) renderDayOverlay(state, rows);
   if (state.editor || state.helpOpen || state.confirmDelete) {
+    state.layout.actions = [];
     for (let i = bodyTop - 1; i < footerTop - 1; i++) rows[i] = `${theme.muted}${rows[i]!.replace(/\x1b\[[0-9;]*m/g, theme.appBg + theme.muted)}${theme.reset}`;
   }
   if (state.helpOpen) renderHelpOverlay(state, rows);

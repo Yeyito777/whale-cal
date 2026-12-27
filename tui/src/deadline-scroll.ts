@@ -11,7 +11,8 @@ export function revealDeadline(scroll: number, view: DeadlineListViewport, selec
   scroll = clamp(scroll, view.total - view.height);
   const entry = view.entries.find(entry => entry.index === selectedIndex);
   if (!entry || view.height <= 0) return scroll;
-  if (entry.top < scroll) scroll = entry.revealTop;
+  if (view.height === 1) return entry.top; // Only the title fits.
+  if (entry.top < scroll) scroll = Math.max(entry.revealTop, entry.bottom - view.height + 1);
   else if (entry.bottom >= scroll + view.height) scroll = entry.bottom - view.height + 1;
   return clamp(scroll, view.total - view.height);
 }

@@ -85,3 +85,25 @@ test("filters, resize, empty lists and repeated boundary scrolling clamp without
   expect(handleDeadlineScroll(s, { type: "char", char: "j" })).toBe(false);
   expect(revealDeadline(999, { height: 10, total: 0, entries: [] }, 0)).toBe(0);
 });
+
+test("a one-row viewport keeps the selected deadline title stable across repaints", () => {
+  const s = fixture();
+  s.rows = 12;
+  moveDeadlineSelection(s, 7);
+  for (let frame = 0; frame < 4; frame++) {
+    buildFrame(s);
+    expect(s.layout.deadlineList?.height).toBe(1);
+    expect(s.layout.actions.some(hit => hit.action === "deadline-toggle:7")).toBe(true);
+  }
+});
+
+test("short deadline screens never publish controls beneath the footer", () => {
+  const s = fixture();
+  for (s.rows = 4; s.rows <= 11; s.rows++) {
+    buildFrame(s);
+    for (const hit of s.layout.actions) {
+      const lastRow = hit.action.startsWith("deadline-") ? s.layout.bodyBottom - 1 : s.rows - 5;
+      expect(hit.row).toBeLessThanOrEqual(lastRow);
+    }
+  }
+});

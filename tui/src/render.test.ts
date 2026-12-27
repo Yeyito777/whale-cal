@@ -188,3 +188,15 @@ describe("SSH progress view", () => {
     expect(row).not.toContain("Calendars");
   });
 });
+
+test("a modal owns mouse actions even when it overlaps deadline controls", () => {
+  const state = fixture(80, 15);
+  state.view = "deadlines";
+  state.editor = createEditor(state);
+  buildFrame(state);
+  expect(state.layout.actions.map(hit => hit.action)).toEqual(["save", "cancel"]);
+  state.editor = null;
+  state.confirmDelete = state.database.events[0]!;
+  buildFrame(state);
+  expect(state.layout.actions.map(hit => hit.action)).toEqual(["confirm-delete", "cancel-delete"]);
+});
