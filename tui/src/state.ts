@@ -281,8 +281,8 @@ export function settleEditorSave(state: AppState, reqId: string, event: Calendar
   state.selectedEventIndex = Math.max(0, eventsOnSelectedDate(state).findIndex(item => item.event.id === event.id));
 }
 
-export function deadlinesInView(state: AppState): EventOccurrence[] {
-  const items = filterDeadlines(deadlineOccurrences(visibleEvents(state)), state.deadlineFilter);
+export function deadlinesInView(state: AppState, all = deadlineOccurrences(visibleEvents(state))): EventOccurrence[] {
+  const items = filterDeadlines(all, state.deadlineFilter);
   if (state.deadlineFilter === "all") items.sort((a, b) => Number(eventIsCompleted(a.event, a.startDate)) - Number(eventIsCompleted(b.event, b.startDate)));
   const keys = new Set(items.map(deadlineKey));
   state.deadlineMarkedKeys = state.deadlineMarkedKeys.filter(key => keys.has(key));

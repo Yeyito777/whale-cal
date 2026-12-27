@@ -9,8 +9,10 @@ export const deadlineKey = (item: EventOccurrence) => `${item.event.id}@${item.s
 export function deadlineOccurrences(events: readonly CalendarEvent[], through = addMonths(todayKey(), 12)): EventOccurrence[] {
   return events.filter(event => event.kind === "deadline").flatMap(event =>
     occurrencesForRange([event], event.startDate, event.recurrence ? through : event.endDate))
-    .sort((a, b) => deadlineDueAt(a.event, a.startDate) - deadlineDueAt(b.event, b.startDate)
-      || a.event.title.localeCompare(b.event.title) || deadlineKey(a).localeCompare(deadlineKey(b)));
+    .map(item => ({ item, due: deadlineDueAt(item.event, item.startDate) }))
+    .sort((a, b) => a.due - b.due || a.item.event.title.localeCompare(b.item.event.title)
+      || deadlineKey(a.item).localeCompare(deadlineKey(b.item)))
+    .map(({ item }) => item);
 }
 
 export function filterDeadlines(items: readonly EventOccurrence[], filter: DeadlineFilter): EventOccurrence[] {

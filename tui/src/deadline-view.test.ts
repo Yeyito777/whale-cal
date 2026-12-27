@@ -145,3 +145,16 @@ test("notes have a readable measure, scroll independently, and reset when select
   moveDeadlineSelection(s, 1);
   expect(s.detailScroll).toBe(0);
 });
+
+test("scrolling a long list only formats visible deadline rows", () => {
+  const s = fixture(); s.cols = 90; s.rows = 18;
+  let reads = 0;
+  s.database.events = Array.from({ length: 1000 }, (_, index) => ({
+    ...deadline(String(index), index + 1),
+    get title() { reads++; return `Assignment ${index}`; },
+  }));
+  moveDeadlineSelection(s, 999);
+  const frame = buildFrame(s);
+  expect(frame.rows.map(stripAnsi).join("\n")).toContain("Assignment 999");
+  expect(reads).toBeLessThan(s.rows);
+});

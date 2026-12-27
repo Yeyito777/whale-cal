@@ -8,8 +8,8 @@ import { pad, truncate, width, wrapText } from "./text";
 const shortDate = (date: string) => dateFromKey(date).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 
 export function renderDeadlines(state: AppState, columns: number, height: number): string[] {
-  const items = deadlinesInView(state), selected = items[state.deadlineIndex];
   const today = todayKey(), all = deadlineOccurrences(visibleEvents(state));
+  const items = deadlinesInView(state, all), selected = items[state.deadlineIndex];
   const completed = all.filter(item => eventIsCompleted(item.event, item.startDate)).length;
   // Don't stretch a short title across two thirds of an ultrawide terminal.
   const split = columns >= 100, listWidth = split ? Math.min(98, Math.floor(columns * 0.60)) : columns;
@@ -45,14 +45,30 @@ export function renderDeadlines(state: AppState, columns: number, height: number
     const done = eventIsCompleted(item.event, item.startDate);
     const overdue = deadlineIsOverdue(item.event, item.startDate);
     const days = daysBetween(today, item.startDate);
-    const group = done ? "Completed" : overdue ? "Overdue" : days === 0 ? "Today" : days === 1 ? "Tomorrow" : days < 7 ? "Next seven days" : formatMonthYear(item.startDate);
+    const group = done ? "Completed" : overdue ? "Overdue" : days === 0 ? "Today" : days === 1 ? "Tomorrow" : days < 7 ? "Next seven days" : item.startDate.slice(0, 7);
     let revealTop = entries.length;
     if (group !== previous) {
       if (previous) entries.push({ text: "" });
       revealTop = entries.length;
-      entries.push({ text: ` ${overdue ? theme.warning : theme.muted}${theme.bold}${group}${theme.boldOff}` });
+      const heading = group === item.startDate.slice(0, 7) ? formatMonthYear(item.startDate) : group;
+      entries.push({ text: ` ${overdue ? theme.warning : theme.muted}${theme.bold}${heading}${theme.boldOff}` });
       previous = group;
     }
+    listEntries.push({ index, key: deadlineKey(item), top: entries.length, bottom: entries.length + 1, revealTop });
+    entries.push({ index, title: true, text: "" }, { index, text: "" });
+  }
+  state.layout.deadlineList = { height: body, total: entries.length, entries: listEntries };
+  const scroll = revealDeadline(state.deadlineScroll, state.layout.deadlineList, state.deadlineIndex);
+  state.deadlineScroll = scroll;
+  // Selection and paging need every offset, but only visible rows need
+  // localized dates, calendar lookups, title truncation and terminal styles.
+  for (const entry of listEntries) {
+    if (entry.bottom < scroll) continue;
+    if (entry.top >= scroll + body) break;
+    const index = entry.index, item = items[index]!;
+    const done = eventIsCompleted(item.event, item.startDate);
+    const overdue = deadlineIsOverdue(item.event, item.startDate);
+    const days = daysBetween(today, item.startDate);
     const calendar = state.database.calendars.find(c => c.id === item.event.calendarId);
     const color = done ? theme.muted : eventColor(calendar?.color ?? "#1d9bf0");
     const marker = state.deadlineMarkedKeys.includes(deadlineKey(item)) ? theme.accent + "●" : index === state.deadlineIndex ? theme.text + "▸" : " ";
@@ -63,13 +79,9 @@ export function renderDeadlines(state: AppState, columns: number, height: number
     const when = item.event.startTime ?? "Date only";
     const subtitle = sideBySideDate ? `${calendar?.name ?? "Calendar"}${item.event.recurrence ? " · Repeats" : ""}`
       : `${due} · ${when} · ${calendar?.name ?? "Calendar"}${item.event.recurrence ? " · ↻" : ""}`;
-    listEntries.push({ index, key: deadlineKey(item), top: entries.length, bottom: entries.length + 1, revealTop });
-    entries.push({ index, title: true, text: pair(label, `${dateColor}${due}`) });
-    entries.push({ index, text: pair(`     ${theme.muted}${truncate(subtitle, Math.max(1, titleWidth - 5))}`, `${theme.muted}${when}${overdue ? " · overdue" : ""}`) });
+    entries[entry.top]!.text = pair(label, `${dateColor}${due}`);
+    entries[entry.bottom]!.text = pair(`     ${theme.muted}${truncate(subtitle, Math.max(1, titleWidth - 5))}`, `${theme.muted}${when}${overdue ? " · overdue" : ""}`);
   }
-  state.layout.deadlineList = { height: body, total: entries.length, entries: listEntries };
-  const scroll = revealDeadline(state.deadlineScroll, state.layout.deadlineList, state.deadlineIndex);
-  state.deadlineScroll = scroll;
   const details: string[] = [];
   const room = Math.min(64, columns - listWidth - 5);
   if (selected && split) {
