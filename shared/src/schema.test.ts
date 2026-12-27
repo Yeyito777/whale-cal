@@ -18,7 +18,8 @@ test("IPC schema publishes every version-one command as a distinct variant", () 
   expect(commands).toEqual([
     "list_groups", "create_group", "update_group", "delete_group",
     "probe", "get_schema", "restart_daemon", "bootstrap", "list_calendars", "list_events", "get_event",
-    "create_event", "update_event", "delete_event", "complete_event", "create_calendar", "update_calendar", "delete_calendar",
+    "create_event", "update_event", "delete_event", "update_occurrence", "delete_occurrence", "reset_occurrence",
+    "complete_event", "create_calendar", "update_calendar", "delete_calendar",
   ]);
   expect(new Set(commands).size).toBe((commands ?? []).length);
 });

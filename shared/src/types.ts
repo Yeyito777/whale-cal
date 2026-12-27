@@ -48,8 +48,12 @@ export interface CalendarEvent {
   recurrence?: RecurrenceRule;
   /** Completion of a non-recurring event. Missing means unfinished. */
   completed?: boolean;
-  /** Completed recurring occurrences, keyed by their start date. */
+  /** Completed recurring occurrences, keyed by their original start date. */
   completedDates?: DateKey[];
+  /** Original scheduled date → changed fields. Null skips that date. */
+  exceptions?: Record<DateKey, OccurrencePatch | null>;
+  /** Present only on a projected exception, never on a stored series. */
+  occurrenceDate?: DateKey;
   createdAt: string;
   updatedAt: string;
 }
@@ -60,6 +64,8 @@ export interface EventOccurrence {
   startDate: DateKey;
   endDate: DateKey;
   occurrenceIndex: number;
+  /** Original scheduled date if modified. Otherwise use startDate. */
+  occurrenceDate?: DateKey;
 }
 
 export interface CalendarDatabase {
@@ -91,5 +97,8 @@ export type EventPatch = Partial<Omit<EventDraft, "startTime" | "endTime" | "loc
   notes?: string | null;
   recurrence?: RecurrenceRule | null;
 };
+
+/** One occurrence cannot itself repeat. */
+export type OccurrencePatch = Omit<EventPatch, "recurrence">;
 
 export type CalendarView = "month" | "week" | "agenda" | "deadlines";

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { addDays, addMonths, daysBetween, isDateKey, monthMatrix, occurrencesForRange, startOfWeek } from "./dates";
+import { addDays, addMonths, daysBetween, eventIsCompleted, isDateKey, monthMatrix, occurrencesForRange, startOfWeek } from "./dates";
 import type { CalendarEvent } from "./types";
 
 describe("calendar date arithmetic", () => {
@@ -72,5 +72,52 @@ describe("recurrence expansion", () => {
     const recurring = { ...base, endDate: "2026-09-01" };
     const occurrences = occurrencesForRange([recurring], "2026-09-07", "2026-09-08");
     expect(occurrences[0]?.endDate).toBe("2026-09-08");
+  });
+});
+
+describe("individual recurring dates", () => {
+  const series: CalendarEvent = {
+    id: "lecture", calendarId: "cal", title: "Lecture", startDate: "2026-03-01", endDate: "2026-03-02",
+    startTime: "23:00", endTime: "01:00", createdAt: "", updatedAt: "", notes: "Series notes",
+    recurrence: { frequency: "weekly", interval: 1, count: 4, until: "2026-03-22" },
+    completedDates: ["2026-03-08"],
+    exceptions: {
+      "2026-03-01": { startDate: "2026-02-25", endDate: "2026-02-26" },
+      "2026-03-08": { startDate: "2026-03-15", endDate: "2026-03-16", notes: null },
+      "2026-03-22": { startDate: "2026-11-01", endDate: "2026-11-02", title: "Make-up" },
+    },
+  };
+
+  test("an exception can move before the series or past its last date and carry into the next day", () => {
+    expect(occurrencesForRange([series], "2026-02-26", "2026-02-26")).toMatchObject([
+      { id: "lecture", occurrenceDate: "2026-03-01", occurrenceIndex: 0, startDate: "2026-02-25" },
+    ]);
+    expect(occurrencesForRange([series], "2026-11-02", "2026-11-02")).toMatchObject([
+      { id: "lecture@2026-03-22", occurrenceIndex: 3, startDate: "2026-11-01",
+        event: { title: "Make-up", startTime: "23:00", endTime: "01:00" } },
+    ]);
+    expect(occurrencesForRange([series], "2026-03-01", "2026-03-09")).toEqual([]);
+  });
+
+  test("a moved date keeps its own identity and completion beside its unchanged neighbour", () => {
+    const items = occurrencesForRange([series], "2026-03-15", "2026-03-15");
+    expect(items).toHaveLength(2);
+    const moved = items.find(item => item.occurrenceDate === "2026-03-08")!;
+    const regular = items.find(item => item.id === "lecture@2026-03-15")!;
+    expect(moved.id).toBe("lecture@2026-03-08");
+    expect(moved.event.notes).toBeUndefined();
+    expect(regular.event.notes).toBe("Series notes");
+    expect(eventIsCompleted(moved.event, moved.startDate)).toBe(true);
+    expect(eventIsCompleted(regular.event, regular.startDate)).toBe(false);
+  });
+
+  test("a cancellation consumes its slot, including clamped month and leap-day slots", () => {
+    for (const frequency of ["monthly", "yearly"] as const) {
+      const startDate = frequency === "monthly" ? "2025-01-31" : "2024-02-29";
+      const event = { ...series, startDate, endDate: startDate, recurrence: { frequency, interval: 1, count: 3 },
+        exceptions: { "2025-02-28": null } };
+      const items = occurrencesForRange([event], startDate, "2027-12-31");
+      expect(items.map(x => x.occurrenceIndex)).toEqual([0, 2]);
+    }
   });
 });

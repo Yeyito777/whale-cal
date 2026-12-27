@@ -1,4 +1,4 @@
-import type { Calendar, CalendarGroup, CalendarPatch, CalendarDatabase, CalendarEvent, EventDraft, EventOccurrence, EventPatch } from "./types";
+import type { Calendar, CalendarGroup, CalendarPatch, CalendarDatabase, CalendarEvent, EventDraft, EventOccurrence, EventPatch, OccurrencePatch } from "./types";
 
 export type Command =
   | { type: "probe"; reqId: string }
@@ -22,19 +22,24 @@ export type Command =
   | { type: "get_event"; reqId: string; id: string }
   | { type: "create_event"; reqId: string; event: EventDraft }
   | { type: "update_event"; reqId: string; id: string; patch: EventPatch }
+  // New command names are essential: older daemons ignore extra fields on
+  // update_event and delete_event and would change the entire series.
+  | { type: "update_occurrence"; reqId: string; id: string; occurrenceDate: string; patch: OccurrencePatch }
+  | { type: "delete_occurrence"; reqId: string; id: string; occurrenceDate: string }
+  | { type: "reset_occurrence"; reqId: string; id: string; occurrenceDate: string; restore?: OccurrencePatch; expectedRevision?: number }
   | { type: "complete_event"; reqId: string; id: string; completed: boolean; occurrenceDate?: string }
   | { type: "delete_event"; reqId: string; id: string }
   | { type: "create_calendar"; reqId: string; name: string; color?: string; groupId?: string }
   | { type: "update_calendar"; reqId: string; id: string; patch: CalendarPatch }
   | { type: "delete_calendar"; reqId: string; id: string };
 
-export type MutationKind = Extract<Command, { type: `${string}_${"event" | "calendar" | "group"}` }>["type"];
+export type MutationKind = Extract<Command, { type: `${string}_${"event" | "occurrence" | "calendar" | "group"}` }>["type"];
 
 export type Event =
   | { type: "pong"; reqId: string }
   | { type: "ack"; reqId: string }
   | { type: "schema"; reqId: string; protocolVersion: 1; schema: unknown }
-  | { type: "bootstrap"; database: CalendarDatabase }
+  | { type: "bootstrap"; database: CalendarDatabase; occurrenceEdits?: boolean }
   | { type: "calendars_list"; reqId: string; calendars: Calendar[]; revision: number }
   | { type: "groups_list"; reqId: string; groups: CalendarGroup[]; revision: number }
   | { type: "group_created"; reqId: string; group: CalendarGroup; revision: number }

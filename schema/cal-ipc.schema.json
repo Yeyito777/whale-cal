@@ -93,6 +93,15 @@
         "recurrence": { "anyOf": [{ "$ref": "#/$defs/recurrence" }, { "type": "null" }] }
       }
     },
+    "occurrencePatch": {
+      "$ref": "#/$defs/eventPatch",
+      "not": { "required": ["recurrence"] },
+      "description": "Partial changes to a single occurrence. Null clears an optional field. Moving the start alone preserves the span in calendar days."
+    },
+    "occurrenceDate": {
+      "$ref": "#/$defs/date",
+      "description": "The original scheduled start, even after moving a date. For list_events, fall back to the occurrence's startDate when absent."
+    },
     "calendarEvent": {
       "type": "object",
       "additionalProperties": false,
@@ -111,7 +120,14 @@
         "notes": { "type": "string", "maxLength": 10000 },
         "recurrence": { "$ref": "#/$defs/recurrence" },
         "completed": { "type": "boolean", "description": "Completion state for a non-recurring event; absent means false." },
-        "completedDates": { "type": "array", "items": { "$ref": "#/$defs/date" }, "uniqueItems": true, "description": "Completed recurring occurrence start dates." },
+        "occurrenceDate": { "$ref": "#/$defs/occurrenceDate" },
+        "exceptions": {
+          "type": "object",
+          "description": "Original scheduled start date to changed fields or null for a removed date. A changed date span is stored as both startDate and endDate.",
+          "propertyNames": { "$ref": "#/$defs/date" },
+          "additionalProperties": { "anyOf": [{ "$ref": "#/$defs/occurrencePatch" }, { "type": "null" }] }
+        },
+        "completedDates": { "type": "array", "items": { "$ref": "#/$defs/date" }, "uniqueItems": true, "description": "Completed recurring occurrence original start dates." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       }
@@ -125,6 +141,7 @@
         "event": { "$ref": "#/$defs/calendarEvent" },
         "startDate": { "$ref": "#/$defs/date" },
         "endDate": { "$ref": "#/$defs/date" },
+        "occurrenceDate": { "$ref": "#/$defs/occurrenceDate" },
         "occurrenceIndex": { "type": "integer", "minimum": 0 }
       }
     },
@@ -206,11 +223,39 @@
         },
         {
           "type": "object", "additionalProperties": false,
+          "required": ["type", "reqId", "id", "occurrenceDate", "patch"],
+          "description": "Edit one date of a repeating event. Broadcasts event_updated with the series.",
+          "properties": {
+            "type": { "const": "update_occurrence" }, "reqId": { "$ref": "#/$defs/requestId" }, "id": { "type": "string" },
+            "occurrenceDate": { "$ref": "#/$defs/occurrenceDate" }, "patch": { "$ref": "#/$defs/occurrencePatch" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["type", "reqId", "id", "occurrenceDate"],
+          "description": "Skip one date without extending the series. Broadcasts event_updated.",
+          "properties": {
+            "type": { "const": "delete_occurrence" }, "reqId": { "$ref": "#/$defs/requestId" }, "id": { "type": "string" },
+            "occurrenceDate": { "$ref": "#/$defs/occurrenceDate" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["type", "reqId", "id", "occurrenceDate"],
+          "description": "Restore a changed or skipped slot to the series default, or replace its override for undo. Broadcasts event_updated.",
+          "properties": {
+            "type": { "const": "reset_occurrence" }, "reqId": { "$ref": "#/$defs/requestId" }, "id": { "type": "string" },
+            "occurrenceDate": { "$ref": "#/$defs/occurrenceDate" }, "restore": { "$ref": "#/$defs/occurrencePatch" },
+            "expectedRevision": { "type": "integer", "minimum": 0 }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
           "required": ["type", "reqId", "id", "completed"],
           "properties": {
             "type": { "const": "complete_event" }, "reqId": { "$ref": "#/$defs/requestId" }, "id": { "type": "string" },
             "completed": { "type": "boolean" },
-            "occurrenceDate": { "$ref": "#/$defs/date", "description": "Required for recurring events: the occurrence start date, not the inspected day of a multi-day event." }
+            "occurrenceDate": { "$ref": "#/$defs/occurrenceDate", "description": "Required for recurring events: the original scheduled start date." }
           }
         },
         {
@@ -245,7 +290,7 @@
         { "type": "object", "additionalProperties": false, "required": ["type", "reqId"], "properties": { "type": { "const": "pong" }, "reqId": { "$ref": "#/$defs/requestId" } } },
         { "type": "object", "additionalProperties": false, "required": ["type", "reqId"], "properties": { "type": { "const": "ack" }, "reqId": { "$ref": "#/$defs/requestId" } } },
         { "type": "object", "additionalProperties": false, "required": ["type", "reqId", "protocolVersion", "schema"], "properties": { "type": { "const": "schema" }, "reqId": { "$ref": "#/$defs/requestId" }, "protocolVersion": { "const": 1 }, "schema": { "type": "object" } } },
-        { "type": "object", "additionalProperties": false, "required": ["type", "database"], "properties": { "type": { "const": "bootstrap" }, "database": { "$ref": "#/$defs/database" } } },
+        { "type": "object", "additionalProperties": false, "required": ["type", "database"], "properties": { "type": { "const": "bootstrap" }, "database": { "$ref": "#/$defs/database" }, "occurrenceEdits": { "type": "boolean" } } },
         { "type": "object", "additionalProperties": false, "required": ["type", "reqId", "calendars", "revision"], "properties": { "type": { "const": "calendars_list" }, "reqId": { "$ref": "#/$defs/requestId" }, "calendars": { "type": "array", "items": { "$ref": "#/$defs/calendar" } }, "revision": { "type": "integer", "minimum": 0 } } },
         { "type": "object", "additionalProperties": false, "required": ["type", "reqId", "from", "to", "occurrences", "revision"], "properties": { "type": { "const": "events_list" }, "reqId": { "$ref": "#/$defs/requestId" }, "from": { "$ref": "#/$defs/date" }, "to": { "$ref": "#/$defs/date" }, "occurrences": { "type": "array", "items": { "$ref": "#/$defs/occurrence" } }, "revision": { "type": "integer", "minimum": 0 } } },
         { "type": "object", "additionalProperties": false, "required": ["type", "reqId", "event", "revision"], "properties": { "type": { "const": "event_details" }, "reqId": { "$ref": "#/$defs/requestId" }, "event": { "$ref": "#/$defs/calendarEvent" }, "revision": { "type": "integer", "minimum": 0 } } },

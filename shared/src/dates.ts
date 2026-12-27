@@ -1,4 +1,4 @@
-import type { CalendarEvent, DateKey, EventOccurrence, RecurrenceRule, TimeKey } from "./types";
+import type { CalendarEvent, DateKey, EventOccurrence, OccurrencePatch, RecurrenceRule, TimeKey } from "./types";
 
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -122,7 +122,7 @@ export function eventIsAllDay(event: Pick<CalendarEvent, "startTime">): boolean 
 }
 
 export function eventIsCompleted(event: CalendarEvent, occurrenceDate = event.startDate): boolean {
-  return event.recurrence ? (event.completedDates ?? []).includes(occurrenceDate) : event.completed === true;
+  return event.recurrence ? (event.completedDates ?? []).includes(event.occurrenceDate ?? occurrenceDate) : event.completed === true;
 }
 
 /** A date-only deadline is due by the end of that local day, not at its start. */
@@ -176,6 +176,55 @@ function occurrenceOverlaps(start: DateKey, end: DateKey, rangeStart: DateKey, r
   return start <= rangeEnd && end >= rangeStart;
 }
 
+/** Look up an original series slot, even if it has moved or been removed.
+ * Match a start exactly: a day covered by a multi-day event need not be a slot. */
+export function scheduledOccurrence(event: CalendarEvent, date: DateKey): EventOccurrence | undefined {
+  const rule = event.recurrence;
+  if (!rule || date < event.startDate || (rule.until && date > rule.until)) return;
+  const index = periodIndex(event.startDate, rule, date);
+  if (index >= (rule.count ?? 100_000) || nextOccurrenceDate(event.startDate, rule, index) !== date) return;
+  return {
+    id: index === 0 ? event.id : `${event.id}@${date}`,
+    event,
+    startDate: date,
+    endDate: addDays(date, daysBetween(event.startDate, event.endDate)),
+    occurrenceIndex: index,
+  };
+}
+
+/** Resolve sparse changes on top of the scheduled slot, using wall dates.
+ * A date pair is stored together, optional values explicitly cleared are null. */
+export function applyOccurrencePatch(slot: EventOccurrence, patch: OccurrencePatch): EventOccurrence {
+  const occurrenceDate = slot.startDate;
+  const startDate = patch.startDate ?? slot.startDate;
+  const endDate = patch.endDate ?? slot.endDate;
+  const event = { ...slot.event, ...patch, startDate, endDate, occurrenceDate };
+  return {
+    ...slot, startDate, endDate, occurrenceDate,
+    event: {
+      ...event,
+      startTime: event.startTime ?? undefined,
+      endTime: event.endTime ?? undefined,
+      location: event.location ?? undefined,
+      notes: event.notes ?? undefined,
+    },
+  };
+}
+
+/** Expand exceptions separately: their effective dates need not be anywhere
+ * near the window containing their original slots, or even inside the series. */
+export function exceptionOccurrences(event: CalendarEvent): EventOccurrence[] {
+  const result: EventOccurrence[] = [];
+  if (event.exceptions) {
+    for (const [date, patch] of Object.entries(event.exceptions)) {
+      if (!patch) continue;
+      const slot = scheduledOccurrence(event, date);
+      if (slot) result.push(applyOccurrencePatch(slot, patch));
+    }
+  }
+  return result;
+}
+
 /** Expand recurring series only far enough to cover an inclusive date range. */
 export function occurrencesForRange(
   events: readonly CalendarEvent[],
@@ -184,6 +233,11 @@ export function occurrencesForRange(
 ): EventOccurrence[] {
   const output: EventOccurrence[] = [];
   for (const event of events) {
+    if (event.exceptions) {
+      for (const item of exceptionOccurrences(event)) {
+        if (occurrenceOverlaps(item.startDate, item.endDate, rangeStart, rangeEnd)) output.push(item);
+      }
+    }
     if (event.startDate > rangeEnd) continue;
     const rule = event.recurrence;
     if (!rule) {
@@ -204,6 +258,7 @@ export function occurrencesForRange(
     for (let index = first; index <= last; index++) {
       const start = index === 0 ? event.startDate : nextOccurrenceDate(event.startDate, rule, index);
       if (start > latest) break;
+      if (event.exceptions?.[start] !== undefined) continue;
       const end = duration ? addDays(start, duration) : start;
       if (occurrenceOverlaps(start, end, rangeStart, rangeEnd)) {
         output.push({
