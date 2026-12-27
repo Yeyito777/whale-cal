@@ -309,7 +309,7 @@ export class CalendarStore {
       checkPatch(patch);
       const current = applyOccurrencePatch(slot, !reset && previous ? previous : {}).event;
       const effective = this.patchedDraft({ ...current, recurrence: undefined }, patch, true);
-      next = differences(slot, effective);
+      next = differences(slot, effective, reset ? patch : previous);
     }
     const exceptions = { ...event.exceptions };
     if (next === undefined) delete exceptions[date];

@@ -74,20 +74,26 @@ export function fromStorage(db: StoredDatabase): CalendarDatabase {
   return db;
 }
 
-/** Only persist fields different from the unmodified slot. This lets a
- * series rename reach a moved class without overwriting a custom title. */
-export function differences(slot: EventOccurrence, effective: EventDraft): OccurrencePatch | undefined {
+/** Inherit unchanged fields. Keep explicit overrides when a series edit
+ * temporarily makes the two values equal, including during undo. */
+export function differences(
+  slot: EventOccurrence,
+  effective: EventDraft,
+  previous?: OccurrencePatch | null,
+): OccurrencePatch | undefined {
   const patch: OccurrencePatch = {};
   const base = slot.event;
-  if (effective.kind !== (base.kind ?? "event")) patch.kind = effective.kind;
-  if (effective.calendarId !== base.calendarId) patch.calendarId = effective.calendarId;
-  if (effective.title !== base.title) patch.title = effective.title;
-  if (effective.startDate !== slot.startDate || effective.endDate !== slot.endDate) {
+  if (effective.kind !== (base.kind ?? "event") || previous?.kind === effective.kind) patch.kind = effective.kind;
+  if (effective.calendarId !== base.calendarId || previous?.calendarId === effective.calendarId) patch.calendarId = effective.calendarId;
+  if (effective.title !== base.title || previous?.title === effective.title) patch.title = effective.title;
+  if (effective.startDate !== slot.startDate || effective.endDate !== slot.endDate ||
+      (previous?.startDate === effective.startDate && previous.endDate === effective.endDate)) {
     patch.startDate = effective.startDate;
     patch.endDate = effective.endDate;
   }
   for (const key of ["startTime", "endTime", "location", "notes"] as const) {
-    if (effective[key] !== base[key]) patch[key] = effective[key] ?? null;
+    const value = effective[key] ?? null;
+    if (effective[key] !== base[key] || previous?.[key] === value) patch[key] = value;
   }
   return Object.keys(patch).length ? patch : undefined;
 }

@@ -149,3 +149,17 @@ test("malformed exception data never silently replaces a healthy backup", () => 
     expect(readFileSync(path + ".bak")).toEqual(before);
   }
 });
+
+test("undo and unrelated edits keep a custom value even when the series temporarily matches it", () => {
+  const edited = edit({ title: "Workshop", notes: null });
+  const restore = edited.exceptions![date]!;
+  store.updateEvent(id, { title: "Workshop", notes: null });
+  store.changeOccurrence(id, date, { type: "delete_occurrence" });
+  const restored = store.changeOccurrence(id, date, { type: "reset_occurrence", restore, expectedRevision: store.revision });
+  expect(restored.exceptions).toEqual(edited.exceptions);
+  edit({ location: "Room 3" });
+  const changed = store.updateEvent(id, { title: "Lecture", notes: "Slides" });
+  const occurrence = occurrencesOnDate([changed], date)[0]!;
+  expect(occurrence.event.title).toBe("Workshop");
+  expect(occurrence.event.notes).toBeUndefined();
+});
