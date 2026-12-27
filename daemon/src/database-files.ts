@@ -1,5 +1,5 @@
-import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { log } from "./log";
 
@@ -17,6 +17,17 @@ export function readDatabaseFile(path: string): Buffer {
 
 function discard(temp: string) {
   try { unlinkSync(temp); } catch { /* preserve the original error */ }
+}
+
+// Only run after acquiring the writer lock and loading a healthy main file.
+// A killed writer can leave two full-size, uncommitted copies behind.
+export function discardInterruptedSaves(dir: string): void {
+  const staged = /^calendar\.json(?:\.bak)?\.[1-9]\d*\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/;
+  try {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isFile() && staged.test(entry.name)) discard(join(dir, entry.name));
+    }
+  } catch { /* Calendar files can be readable even if the directory cannot be listed. */ }
 }
 
 function stage(path: string, contents: string | Buffer): string {

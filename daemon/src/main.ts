@@ -1,9 +1,10 @@
 import { Database } from "bun:sqlite";
 import { connect } from "node:net";
 import { appendFileSync, existsSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { pidPath, runtimeDir, socketPath, isWindows } from "@whale-cal/shared/paths";
+import { dataDir, pidPath, runtimeDir, socketPath, isWindows } from "@whale-cal/shared/paths";
 import { DAEMON_RESTART_EXIT_CODE, loadFailureMessage, loadFailurePath } from "@whale-cal/shared/lifecycle";
 import { DaemonServer } from "./server";
+import { discardInterruptedSaves } from "./database-files";
 import { CalendarStore, restoreDatabase } from "./store";
 import { createHandler } from "./handler";
 import { runIpcProxy } from "./ipc-proxy";
@@ -115,6 +116,7 @@ async function start(): Promise<void> {
     try { appendFileSync(loadFailurePath, "", { mode: 0o600 }); } catch { /* disk may be full */ }
     throw error;
   }
+  discardInterruptedSaves(dataDir());
   clearLoadFailure();
   let handler: ReturnType<typeof createHandler> | null = null;
   const server = new DaemonServer(SOCKET, (client, command) => handler?.(client, command));

@@ -3,6 +3,7 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sta
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { CalendarStore } from "./store";
 
 function start(root: string, ...args: string[]) {
@@ -59,7 +60,12 @@ test.skipIf(process.platform === "win32")("a stalled daemon retains its socket a
     await owner.exited;
     const stale = join(root, "stale-pid");
     linkSync(pid, stale);
+    const scratch = [data, data + ".bak"].map(path => `${path}.${owner.pid}.${randomUUID()}.tmp`);
+    const unrelated = data + ".manual.tmp";
+    for (const file of [...scratch, unrelated]) writeFileSync(file, "partial");
     const replacement = await launch();
+    for (const file of scratch) expect(existsSync(file)).toBe(false);
+    expect(readFileSync(unrelated, "utf8")).toBe("partial");
     expect(readFileSync(stale, "utf8")).toBe(String(owner.pid));
     expect(readFileSync(pid, "utf8")).toBe(String(replacement.pid));
     expect(readFileSync(data, "utf8")).toBe(originalData);
