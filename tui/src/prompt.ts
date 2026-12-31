@@ -1,7 +1,7 @@
 import type { AppState, PromptState } from "./state";
 import type { KeyEvent } from "./input";
 import { cycleCompletion, refreshCompletion } from "./completion";
-import { nextGrapheme, previousGrapheme } from "./text";
+import { findGrapheme, nextGrapheme, previousGrapheme } from "./text";
 
 type Snapshot = { text: string; cursor: number };
 interface Memory { undo: Snapshot[]; redo: Snapshot[]; pending: string; count: string; operatorCount?: number; historyIndex: number; draft: string; focusEpoch?: number }
@@ -85,6 +85,10 @@ export class PromptController {
       p.selectionAnchor = undefined; m.pending = ""; m.count = ""; m.operatorCount = undefined; return "handled";
     }
     const ch = key.type === "char" ? key.char ?? "" : ({ left: "h", right: "l", home: "0", end: "$", delete: "x", backspace: "X" } as Record<string, string>)[key.type] ?? "";
+    if (m.pending === "g") {
+      if (ch === "g") p.cursor = 0;
+      m.pending = ""; m.count = ""; m.operatorCount = undefined; return finish();
+    }
     if (m.pending === "r" && ch) {
       let end = p.cursor;
       const n = Math.max(1, Number(m.count) || 1);
@@ -95,7 +99,8 @@ export class PromptController {
     if (/[fFtT]$/.test(m.pending) && ch) {
       const find = m.pending.at(-1)!;
       const forward = find === "f" || find === "t";
-      const index = forward ? p.text.indexOf(ch, nextGrapheme(p.text, p.cursor)) : p.text.lastIndexOf(ch, p.cursor - 1);
+      const count = Math.max(1, Number(m.count) || 1) * (m.operatorCount ?? 1);
+      const index = findGrapheme(p.text, p.cursor, ch, forward ? count : -count);
       if (index >= 0) {
         const target = find === "t" ? previousGrapheme(p.text, index) : find === "T" ? nextGrapheme(p.text, index) : index;
         if (m.pending.length > 1) {
@@ -112,7 +117,6 @@ export class PromptController {
     if (["f", "F", "t", "T"].includes(ch)) { m.pending += ch; return "handled"; }
     if (ch === "r" && !m.pending) { m.pending = "r"; return "handled"; }
     if (ch === "g" && !m.pending) { m.pending = "g"; return "handled"; }
-    if (ch === "g" && m.pending === "g") { p.cursor = 0; m.pending = ""; m.count = ""; m.operatorCount = undefined; return finish(); }
     if (ch === "v") { p.selectionAnchor = p.selectionAnchor === undefined ? p.cursor : undefined; return "handled"; }
     if (p.selectionAnchor !== undefined && ["d", "c", "y", "x"].includes(ch)) {
       const start = Math.min(p.selectionAnchor, p.cursor), end = nextGrapheme(p.text, Math.max(p.selectionAnchor, p.cursor));

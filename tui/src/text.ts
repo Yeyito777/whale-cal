@@ -77,3 +77,15 @@ export function nextGrapheme(text: string, cursor: number): number {
   const first = graphemes.segment(text.slice(cursor))[Symbol.iterator]().next().value as { segment: string } | undefined;
   return Math.min(text.length, cursor + (first?.segment.length ?? 1));
 }
+
+/** Find the nth whole character strictly after (positive) or before (negative) the cursor. */
+export function findGrapheme(text: string, cursor: number, target: string, count: number): number {
+  const matches: number[] = [];
+  for (const { segment, index } of graphemes.segment(text)) {
+    if (count < 0 && index >= cursor) break;
+    if (segment !== target) continue;
+    if (count < 0) matches.push(index);
+    else if (index > cursor && --count === 0) return index;
+  }
+  return matches.at(count) ?? -1;
+}

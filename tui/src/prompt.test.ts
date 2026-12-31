@@ -104,3 +104,31 @@ test("completion popup keeps prompt, status and mouse targets separate", () => {
   expect(state.layout.actions.filter(hit => hit.action.startsWith("complete:")).every(hit => hit.row < 14)).toBe(true);
   expect(frame.cursor).toContain("15;");
 });
+
+test("a cancelled g-prefix cannot turn the next motion into a deletion", () => {
+  const e = editor("Keep this title", "normal");
+  e.chars("gl");
+  expect(e.p.text).toBe("Keep this title");
+});
+
+test("counted find and till respect the operator and never find the current character", () => {
+  const e = editor("A B C D E", "normal");
+  e.chars("2f ");
+  expect(e.p.cursor).toBe(3);
+  e.chars("0d2t ");
+  expect(e.p.text).toBe(" C D E");
+  const back = editor("A B C D E", "normal");
+  back.chars("$2F ");
+  expect(back.p.cursor).toBe(5);
+  back.chars("0dFA");
+  expect(back.p.text).toBe("A B C D E");
+  const missing = editor("A B", "normal");
+  missing.chars("2df ");
+  expect(missing.p.text).toBe("A B");
+});
+
+test("a find inside a composed letter cannot split it", () => {
+  const e = editor("A éveryday", "normal");
+  e.chars("df́");
+  expect(e.p.text).toBe("A éveryday");
+});
