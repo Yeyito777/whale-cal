@@ -31,7 +31,8 @@ import {
   enterAlt, hideCursor, leaveAlt, resetCursorColor, setCursorColor, showCursor,
 } from "./terminal";
 import { theme } from "./theme";
-import { inputWindow, nextGrapheme, previousGrapheme, width } from "./text";
+import { editField } from "./editor-field";
+import { inputWindow, nextGrapheme, width } from "./text";
 
 const state = createState();
 loadPreferences(state);
@@ -336,13 +337,6 @@ function execute(action: CommandAction): void {
   }
 }
 
-function insertText(editor: EditorState, text: string): void {
-  const current = editor.fields[editor.active]!;
-  const inserted = current.key === "notes" ? text.replace(/\r\n?/g, "\n") : text.replace(/[\r\n]+/g, " ");
-  current.value = current.value.slice(0, editor.cursor) + inserted + current.value.slice(editor.cursor);
-  editor.cursor += inserted.length;
-}
-
 function moveEditorField(editor: EditorState, amount: number): void {
   syncEditorDates(editor);
   editor.active = (editor.active + amount + editor.fields.length + 2) % (editor.fields.length + 2);
@@ -379,43 +373,12 @@ function handleEditorKey(key: KeyEvent): void {
     else if ((key.char === "i" || key.char === "a") && editor.mode === "normal") editor.mode = "insert";
     return;
   }
-  if (editor.mode === "insert") {
-    if (key.type === "escape") { editor.mode = "normal"; editor.cursor = Math.max(0, Math.min(editor.cursor, current().value.length - 1)); return; }
-    if (key.type === "enter") { moveEditorField(editor, 1); return; }
-    if (key.type === "char" && key.char) { insertText(editor, key.char); return; }
-    if (key.type === "paste" && key.text) { insertText(editor, key.text); return; }
-    if (key.type === "left") editor.cursor = previousGrapheme(current().value, editor.cursor);
-    if (key.type === "right") editor.cursor = nextGrapheme(current().value, editor.cursor);
-    if (key.type === "home") editor.cursor = 0;
-    if (key.type === "end") editor.cursor = current().value.length;
-    if (key.type === "backspace" && editor.cursor > 0) {
-      const previous = previousGrapheme(current().value, editor.cursor);
-      current().value = current().value.slice(0, previous) + current().value.slice(editor.cursor);
-      editor.cursor = previous;
-    }
-    if (key.type === "delete" && editor.cursor < current().value.length) {
-      current().value = current().value.slice(0, editor.cursor) + current().value.slice(nextGrapheme(current().value, editor.cursor));
-    }
-    return;
-  }
-  if (key.type === "escape" || (key.type === "char" && key.char === "q")) { state.editor = null; return; }
-  if (key.type === "enter") { saveEditor(editor); return; }
-  if (key.type !== "char" || !key.char) return;
-  switch (key.char) {
-    case "i": editor.mode = "insert"; return;
-    case "a": editor.cursor = Math.min(current().value.length, editor.cursor + 1); editor.mode = "insert"; return;
-    case "j": moveEditorField(editor, 1); return;
-    case "k": moveEditorField(editor, -1); return;
-    case "h": editor.cursor = previousGrapheme(current().value, editor.cursor); return;
-    case "l": editor.cursor = nextGrapheme(current().value, editor.cursor); return;
-    case "0": editor.cursor = 0; return;
-    case "$": editor.cursor = current().value.length; return;
-    case "x": {
-      const end = nextGrapheme(current().value, editor.cursor);
-      current().value = current().value.slice(0, editor.cursor) + current().value.slice(end);
-      return;
-    }
-  }
+  if (editor.mode === "normal") {
+    if (key.type === "escape" || key.char === "q") { state.editor = null; return; }
+    if (key.type === "enter") { saveEditor(editor); return; }
+    if (key.char === "j" || key.char === "k") { moveEditorField(editor, key.char === "j" ? 1 : -1); return; }
+  } else if (key.type === "enter") { moveEditorField(editor, 1); return; }
+  editField(editor, key);
 }
 
 function handlePromptKey(key: KeyEvent): void {

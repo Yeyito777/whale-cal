@@ -1,3 +1,4 @@
+import { editField } from "./editor-field";
 import { expect, test } from "bun:test";
 import { createEditor, createState, editorDraft, editorPatch, settleEditorSave, type EditorState } from "./state";
 import { inputWindow, width, wrapText } from "./text";
@@ -128,4 +129,25 @@ test("a save follows a moved event when the inspected date no longer contains it
   state.database.events = [moved];
   settleEditorSave(state, "update", moved);
   expect(state.selectedDate).toBe(moved.startDate);
+});
+
+test("Esc and x remove the whole last character in a form field", () => {
+  for (const last of ["📚", "👩‍💻", "é", "🇵🇦"]) {
+    const editor = fixture().editor!;
+    set(editor, "title", "Study " + last);
+    editor.cursor = editor.fields[0]!.value.length;
+    editField(editor, { type: "escape" });
+    editField(editor, { type: "char", char: "x" });
+    expect(editor.fields[0]!.value).toBe("Study ");
+  }
+});
+
+test("append in a form starts after the whole character under the cursor", () => {
+  const editor = fixture().editor!;
+  set(editor, "title", "👩‍💻 Lab");
+  editor.mode = "normal";
+  editor.cursor = 0;
+  editField(editor, { type: "char", char: "a" });
+  editField(editor, { type: "char", char: "!" });
+  expect(editor.fields[0]!.value).toBe("👩‍💻! Lab");
 });
