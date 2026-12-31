@@ -812,13 +812,18 @@ async function main(): Promise<void> {
   if (!launch.sshAlias) await client.connect();
   setupTerminal();
   const inputBuffer = new InputBuffer();
-  process.stdin.on("data", (chunk: Buffer) => {
-    const ready = inputBuffer.feed(chunk);
+  let escapeTimer: ReturnType<typeof setTimeout> | undefined;
+  function dispatch(ready: string | null): void {
     if (ready === null) return;
     for (const event of parseInput(ready)) {
       if (event.type === "mouse") handleMouse(event);
       else if (event.event !== "release") handleKey(event);
     }
+  }
+  process.stdin.on("data", (chunk: Buffer) => {
+    clearTimeout(escapeTimer);
+    dispatch(inputBuffer.feed(chunk));
+    if (inputBuffer.awaitingEscape) escapeTimer = setTimeout(() => dispatch(inputBuffer.flushEscape()), 60);
   });
   process.stdout.on("resize", () => {
     state.cols = process.stdout.columns || state.cols;

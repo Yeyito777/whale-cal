@@ -117,17 +117,37 @@ export function parseInput(data: Buffer | string): InputEvent[] {
   return events;
 }
 
-/** Holds terminal chunks until a bracketed paste is complete. */
+/** Deliver complete input immediately, keeping only an unfinished escape sequence or paste. */
 export class InputBuffer {
   private readonly decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   private buffer = "";
+
+  // A standalone legacy Escape and the first byte of a sequence look identical.
+  get awaitingEscape(): boolean { return this.buffer === "\x1b"; }
+  flushEscape(): string | null {
+    if (!this.awaitingEscape) return null;
+    this.buffer = "";
+    return "\x1b";
+  }
+
   feed(chunk: Buffer): string | null {
     this.buffer += this.decoder.decode(chunk, { stream: true });
-    if (!this.buffer) return null;
-    const start = this.buffer.indexOf(pasteStart);
-    if (start !== -1 && this.buffer.indexOf(pasteEnd, start) === -1) return null;
-    const value = this.buffer;
-    this.buffer = "";
-    return value;
+    let from = 0;
+    while (true) {
+      const start = this.buffer.indexOf(pasteStart, from);
+      if (start === -1) break;
+      const end = this.buffer.indexOf(pasteEnd, start + pasteStart.length);
+      if (end === -1) return this.take(start);
+      from = end + pasteEnd.length;
+    }
+    const tail = this.buffer.lastIndexOf("\x1b");
+    if (tail >= from && /^\x1b(?:\[[\x20-\x3f]*)?$/.test(this.buffer.slice(tail))) return this.take(tail);
+    return this.take(this.buffer.length);
+  }
+
+  private take(end: number): string | null {
+    const ready = this.buffer.slice(0, end);
+    this.buffer = this.buffer.slice(end);
+    return ready || null;
   }
 }

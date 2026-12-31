@@ -54,3 +54,23 @@ test("lock state does not disable shortcuts, type modifiers or lose arrow repeat
   ]);
   expect(parseInput("\x1b[?27u\x1b[1114112u")).toEqual([]);
 });
+
+test("read boundaries inside paste delimiters, mouse and keyboard codes never leak commands", () => {
+  const bytes = Buffer.from("x\x1b[200~d\rq\x1b[201~\x1b[200~📚\x1b[201~\x1b[<0;5;3M\x1b[106;2;74u");
+  for (let split = 1; split < bytes.length; split++) {
+    const input = new InputBuffer();
+    const events = [bytes.subarray(0, split), bytes.subarray(split)].flatMap(chunk => parseInput(input.feed(chunk) ?? ""));
+    expect(events).toEqual(parseInput(bytes));
+  }
+});
+
+test("a lone legacy Escape still works and a complete paste never flushes an unfinished one", () => {
+  const input = new InputBuffer();
+  expect(input.feed(Buffer.from("n\x1b"))).toBe("n");
+  expect(input.awaitingEscape).toBeTrue();
+  expect(input.flushEscape()).toBe("\x1b");
+  expect(input.flushEscape()).toBeNull();
+  expect(input.feed(Buffer.from("\x1b[200~a\x1b[201~\x1b[200~b\x1b"))).toBe("\x1b[200~a\x1b[201~");
+  expect(input.flushEscape()).toBeNull();
+  expect(input.feed(Buffer.from("[201~"))).toBe("\x1b[200~b\x1b[201~");
+});
