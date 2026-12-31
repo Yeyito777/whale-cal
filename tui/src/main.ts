@@ -24,7 +24,7 @@ import { render } from "./render";
 import { reusingSshConnector } from "./ssh-mux";
 import {
   deadlineCompletionTargets, deadlinesInView, markDeadline, moveDeadlineSelection, setDeadlineFilter, createEditor, createState, editorDraft, editorPatch, editorItemKind, setEditorItemKind, eventsOnSelectedDate,
-  moveDate, selectDate, selectedCalendar, selectedOccurrence, setNotice, settleEditorSave, syncEditorDates, toggleCalendarVisibility, visibleEvents, type AppState, type EditorState,
+  moveDate, refreshDay, selectDate, selectedCalendar, selectedOccurrence, setNotice, settleEditorSave, syncEditorDates, toggleCalendarVisibility, visibleEvents, type AppState, type EditorState,
 } from "./state";
 import {
   cursorBar, disableKittyKeyboard, disableMouse, disablePaste, enableKittyKeyboard, enableMouse, enablePaste,
@@ -133,24 +133,23 @@ function onClientEvent(event: ClientEvent): void {
   if (event.type === "route_status") { onRouteStatus(event); return; }
   switch (event.type) {
     case "bootstrap":
-      state.database = event.database;
+      refreshDay(state, () => { state.database = event.database; });
       state.connected = true;
       if (state.sshConnecting?.phase === "loading") setSshConnecting(null);
       state.selectedCalendarIndex = Math.min(state.selectedCalendarIndex, Math.max(0, event.database.calendars.length - 1));
-      state.selectedEventIndex = Math.min(state.selectedEventIndex, Math.max(0, eventsOnSelectedDate(state).length - 1));
       scheduleRender();
       return;
     case "event_created":
-      if (applyRevision(event.revision)) state.database.events.push(event.event);
+      if (applyRevision(event.revision)) refreshDay(state, () => { state.database.events.push(event.event); });
       settleEditorSave(state, event.reqId, event.event);
       settle(event.reqId);
       scheduleRender();
       return;
     case "event_updated": {
-      if (applyRevision(event.revision)) {
+      if (applyRevision(event.revision)) refreshDay(state, () => {
         const index = state.database.events.findIndex(item => item.id === event.event.id);
         if (index === -1) state.database.events.push(event.event); else state.database.events[index] = event.event;
-      }
+      });
       if (state.view === "deadlines" && !state.dayOpen) deadlinesInView(state);
       settleEditorSave(state, event.reqId, event.event);
       settle(event.reqId);
@@ -159,8 +158,7 @@ function onClientEvent(event: ClientEvent): void {
     }
     case "event_deleted":
       if (!applyRevision(event.revision)) return;
-      state.database.events = state.database.events.filter(item => item.id !== event.id);
-      state.selectedEventIndex = Math.min(state.selectedEventIndex, Math.max(0, eventsOnSelectedDate(state).length - 1));
+      refreshDay(state, () => { state.database.events = state.database.events.filter(item => item.id !== event.id); });
       settle(event.reqId);
       scheduleRender();
       return;

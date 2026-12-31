@@ -112,14 +112,12 @@ export function calendarIsVisible(state: AppState, id: string): boolean {
 }
 
 export function toggleCalendarVisibility(state: AppState, id: string): boolean {
-  const selected = selectedOccurrence(state);
   const source = calendarFilterSource(state);
   const hidden = state.hiddenCalendarIdsBySource[source] ?? [];
   const show = hidden.includes(id);
-  state.hiddenCalendarIdsBySource[source] = show ? hidden.filter(value => value !== id) : [...hidden, id];
-  const occurrences = eventsOnSelectedDate(state);
-  const index = selected ? occurrences.findIndex(item => item.event.id === selected.event.id && item.startDate === selected.startDate) : -1;
-  state.selectedEventIndex = index >= 0 ? index : Math.max(0, Math.min(state.selectedEventIndex, occurrences.length - 1));
+  refreshDay(state, () => {
+    state.hiddenCalendarIdsBySource[source] = show ? hidden.filter(value => value !== id) : [...hidden, id];
+  });
   state.dayTimelineScroll = null;
   state.detailScroll = 0;
   return show;
@@ -132,6 +130,20 @@ export function visibleEvents(state: AppState): CalendarEvent[] {
 
 export function eventsOnSelectedDate(state: AppState): EventOccurrence[] {
   return occurrencesOnDate(visibleEvents(state), state.selectedDate);
+}
+
+/** Keep the selected occurrence when another client or a filter reorders the day. */
+export function refreshDay(state: AppState, refresh: () => void): void {
+  const before = state.sshConnecting?.phase === "loading" ? undefined : eventsOnSelectedDate(state)[state.selectedEventIndex];
+  refresh();
+  const after = eventsOnSelectedDate(state);
+  const index = before ? after.findIndex(item => item.event.id === before.event.id &&
+    (item.startDate === before.startDate || (!item.event.recurrence && !before.event.recurrence))) : -1;
+  if (index !== state.selectedEventIndex) {
+    state.dayTimelineScroll = null;
+    if (index < 0 && (state.dayOpen || state.view !== "deadlines")) state.detailScroll = 0;
+  }
+  state.selectedEventIndex = index >= 0 ? index : Math.max(0, Math.min(state.selectedEventIndex, after.length - 1));
 }
 
 export function selectedOccurrence(state: AppState): EventOccurrence | null {

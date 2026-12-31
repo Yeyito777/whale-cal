@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { calendarIsVisible, createState, eventsOnSelectedDate, selectedOccurrence, toggleCalendarVisibility } from "./state";
+import { calendarIsVisible, createState, refreshDay, eventsOnSelectedDate, selectedOccurrence, toggleCalendarVisibility } from "./state";
 import { loadPreferences, savePreferences } from "./preferences";
 import { buildFrame } from "./render";
 import { commandCompletions } from "./completion";
@@ -89,4 +89,33 @@ test("filters persist locally by source without replacing unrelated settings, an
     writeFileSync(file, "not json");
     expect(() => loadPreferences(createState(), file)).not.toThrow();
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("an earlier insertion, a time change and a reconnect keep the selected appointment", () => {
+  const s = fixture();
+  s.dayOpen = true;
+  s.selectedEventIndex = 1;
+  const early = { ...s.database.events[0]!, id: "extra", startTime: "08:00" };
+  refreshDay(s, () => { s.database.events.push(early); });
+  expect(selectedOccurrence(s)?.event.id).toBe("Home");
+  refreshDay(s, () => { s.database.events[1] = { ...s.database.events[1]!, startTime: "07:00" }; });
+  expect(selectedOccurrence(s)?.event.id).toBe("Home");
+  refreshDay(s, () => { s.database = fixture().database; });
+  expect(selectedOccurrence(s)?.event.id).toBe("Home");
+  refreshDay(s, () => { s.database.events.shift(); });
+  expect(selectedOccurrence(s)?.event.id).toBe("Home");
+  s.detailScroll = 12;
+  refreshDay(s, () => { s.database.events.length = 0; });
+  expect(selectedOccurrence(s)).toBeNull();
+  expect(s.detailScroll).toBe(0);
+});
+
+test("overlapping repeats keep the exact occurrence when a new event arrives", () => {
+  const s = fixture();
+  const recurring = { ...s.database.events[0]!, startDate: "2026-09-08", recurrence: { frequency: "daily" as const, interval: 1 } };
+  s.database.events = [recurring];
+  s.selectedEventIndex = 1;
+  const previous = selectedOccurrence(s)!.startDate;
+  refreshDay(s, () => { s.database.events.push({ ...recurring, id: "other", recurrence: undefined, startTime: "06:00" }); });
+  expect(selectedOccurrence(s)?.startDate).toBe(previous);
 });
