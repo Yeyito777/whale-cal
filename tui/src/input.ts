@@ -23,12 +23,25 @@ const CTRL: Partial<Record<number, KeyType>> = {
   14: "ctrl-n", 16: "ctrl-p", 18: "ctrl-r", 19: "ctrl-s", 21: "ctrl-u", 25: "ctrl-y",
 };
 
-function kitty(params: string): KeyEvent | null {
+const navigation: Record<string, KeyType> = { A: "up", B: "down", C: "right", D: "left", H: "home", F: "end", Z: "backtab" };
+
+function printable(code: number): boolean {
+  return code >= 32 && (code < 127 || code >= 160) && (code < 0xd800 || code > 0xdfff) && code <= 0x10ffff;
+}
+
+function kitty(params: string, final: string): KeyEvent | null {
+  if (!/^[0-9:;]*$/.test(params)) return null;
   const fields = params.split(";");
   const code = Number(fields[0]?.split(":")[0]);
   const modifierParts = fields[1]?.split(":") ?? ["1"];
-  const modifier = Number(modifierParts[0] ?? 1);
+  // Caps Lock and Num Lock are state, not shortcut modifiers.
+  const modifier = (((Number(modifierParts[0]) || 1) - 1) & ~192) + 1;
   const event = modifierParts[1] === "3" ? "release" : modifierParts[1] === "2" ? "repeat" : "press";
+  if (final !== "u") {
+    const type = final === "~" && code === 3 ? "delete" : (!code || code === 1) ? navigation[final] : undefined;
+    if (!type || modifier > 2) return null;
+    return fields[1] ? { type, event } : { type };
+  }
   if (modifier === 5 && code >= 97 && code <= 122) {
     return { type: (`ctrl-${String.fromCharCode(code)}` as KeyType), event };
   }
@@ -38,8 +51,18 @@ function kitty(params: string): KeyEvent | null {
   if (code === 9) return { type: modifier === 2 ? "backtab" : "tab", event };
   if (code === 27) return { type: "escape", event };
   if (code === 127 || code === 8) return { type: "backspace", event };
-  if (modifier === 1 || modifier === 2) return { type: "char", char: String.fromCodePoint(code), event };
-  return null;
+  if (modifier !== 1 && modifier !== 2) return null;
+  // Flag 16 requests the text actually typed, including composed characters.
+  // The first field describes the key, which can be lowercase even with Shift.
+  if (fields[2]) {
+    const points = fields[2].split(":").map(Number);
+    if (!points.every(printable)) return null;
+    return { type: "char", char: points.map(point => String.fromCodePoint(point)).join(""), event };
+  }
+  if (!printable(code) || (code >= 57344 && code <= 63743)) return null;
+  const shifted = Number(fields[0]?.split(":")[1]);
+  const point = modifier === 2 ? shifted || (code >= 97 && code <= 122 ? code - 32 : code) : code;
+  return printable(point) ? { type: "char", char: String.fromCodePoint(point), event } : null;
 }
 
 export function parseInput(data: Buffer | string): InputEvent[] {
@@ -75,10 +98,8 @@ export function parseInput(data: Buffer | string): InputEvent[] {
         while (end < text.length && !(text.charCodeAt(end) >= 0x40 && text.charCodeAt(end) <= 0x7e)) end++;
         if (end < text.length) {
           const params = text.slice(index + 2, end), final = text[end];
-          const standard: Record<string, KeyType> = { A: "up", B: "down", C: "right", D: "left", H: "home", F: "end", Z: "backtab" };
-          if (!params && standard[final!]) events.push({ type: standard[final!]! });
-          else if (params === "3" && final === "~") events.push({ type: "delete" });
-          else if (final === "u") { const parsed = kitty(params); if (parsed) events.push(parsed); }
+          const parsed = kitty(params, final!);
+          if (parsed) events.push(parsed);
           index = end + 1;
           continue;
         }

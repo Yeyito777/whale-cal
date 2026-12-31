@@ -37,3 +37,20 @@ describe("terminal input", () => {
     }
   });
 });
+
+test("Kitty sends the physical key before its associated text", () => {
+  expect(parseInput("\x1b[100;2;68u\x1b[47;2;63u\x1b[101;1;233u\x1b[0;;97:769u")).toEqual(
+    ["D", "?", "é", "a\u0301"].map(char => ({ type: "char", char, event: "press" })),
+  );
+  expect(parseInput("\x1b[106;2u\x1b[47:63;2u")).toEqual([
+    { type: "char", char: "J", event: "press" }, { type: "char", char: "?", event: "press" },
+  ]);
+});
+
+test("lock state does not disable shortcuts, type modifiers or lose arrow repeats", () => {
+  expect(parseInput("\x1b[57441;2u\x1b[110;129;110u\x1b[115;133u\x1b[1;129:2B\x1b[3;1:3~")).toEqual([
+    { type: "char", char: "n", event: "press" }, { type: "ctrl-s", event: "press" },
+    { type: "down", event: "repeat" }, { type: "delete", event: "release" },
+  ]);
+  expect(parseInput("\x1b[?27u\x1b[1114112u")).toEqual([]);
+});
